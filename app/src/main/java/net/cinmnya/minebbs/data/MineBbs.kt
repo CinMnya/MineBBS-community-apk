@@ -1,0 +1,522 @@
+package net.cinmnya.minebbs.data
+
+import android.webkit.CookieManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** 原始请求结果，样本采集和调试用。 */
+data class RawPage(val code: Int, val body: String, val url: String)
+
+/** 被 SafeLine 拦在验证页（468）或拿到的不是论坛页面。 */
+class ChallengeRequired : IOException("需要完成安全验证")
+
+class HttpError(val code: Int) : IOException("HTTP $code")
+
+sealed interface LoginOutcome {
+    data object Ok : LoginOutcome
+    data class Failed(val message: String) : LoginOutcome
+    data class NeedWeb(val message: String) : LoginOutcome
+}
+
+object MineBbs {
+    const val BASE = "https://www.minebbs.com"
+    const val LOGIN = "$BASE/login/"
+
+    @Volatile
+    var userAgent: String =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            val b = req.newBuilder()
+            if (req.header("User-Agent") == null) {
+                b.header("User-Agent", userAgent)
+            }
+            if (req.header("Cookie") == null && req.url.host.endsWith("minebbs.com")) {
+                cookie()?.takeIf { it.isNotEmpty() }?.let { b.header("Cookie", it) }
+            }
+            chain.proceed(b.build())
+        }
+        // 把服务器下发的 Set-Cookie 写回 WebView 的 Cookie 存储，保证原生请求与内嵌网页登录态一致
+        .addNetworkInterceptor { chain ->
+            val resp = chain.proceed(chain.request())
+            val url = resp.request.url
+            if (url.host.endsWith("minebbs.com")) {
+                val headers = resp.headers("Set-Cookie")
+                if (headers.isNotEmpty()) {
+                    val cm = CookieManager.getInstance()
+                    headers.forEach { sc -> cm.setCookie(url.toString(), sc) }
+                    cm.flush()
+                }
+            }
+            resp
+        }
+        .build()
+
+    fun cookie(): String? = CookieManager.getInstance().getCookie(BASE)
+
+    fun hasCookie(): Boolean = !cookie().isNullOrEmpty()
+
+    fun isLoggedIn(): Boolean = cookie()?.contains("xf_user=") == true
+
+
+    /**
+     * 原生登录：向站点 /login/login/ 提交账号密码，手动跟随重定向并同步 Cookie。
+     * 如果遇到人机验证、两步验证或结构不符，返回 NeedWeb 由应用内网页兜底。
+     */
+    fun login(login: String, password: String, remember: Boolean, token: String): LoginOutcome {
+        val noRedirect = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        var url = "$BASE/login/login/"
+        var isPost = true
+        var step = 0
+        while (step < 6) {
+            step++
+            val builder = Request.Builder().url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+                .header("Referer", "$BASE/login/")
+            cookie()?.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
+            if (isPost) {
+                val body = FormBody.Builder()
+                    .add("login", login)
+                    .add("password", password)
+                    .add("remember", if (remember) "1" else "0")
+                    .add("_xfToken", token)
+                    .add("_xfRedirect", "$BASE/")
+                    .build()
+                builder.post(body)
+            } else {
+                builder.get()
+            }
+
+            var outcome: LoginOutcome? = null
+            var nextUrl: String? = null
+            noRedirect.newCall(builder.build()).execute().use { resp ->
+                val code = resp.code
+                val body = resp.body?.string().orEmpty()
+                val location = resp.header("Location")
+                when {
+                    code == 468 -> throw ChallengeRequired()
+                    code in 300..399 && location != null -> {
+                        if (isLoggedIn()) {
+                            outcome = LoginOutcome.Ok
+                        } else {
+                            val resolved = resp.request.url.resolve(location)?.toString()
+                            if (resolved == null || !resolved.startsWith(BASE)) {
+                                outcome = LoginOutcome.NeedWeb("登录跳转异常，请用应用内网页登录")
+                            } else {
+                                nextUrl = resolved
+                            }
+                        }
+                    }
+                    code >= 400 -> outcome = LoginOutcome.Failed("服务器返回 HTTP $code")
+                    else -> {
+                        if (isLoggedIn()) {
+                            outcome = LoginOutcome.Ok
+                        } else {
+                            val error = ForumParser.loginError(body)
+                            val form = ForumParser.parseLoginForm(body)
+                            outcome = when {
+                                error != null -> LoginOutcome.Failed(error)
+                                form.hasCaptcha -> LoginOutcome.NeedWeb("站点登录需要人机验证，请用应用内网页完成")
+                                body.contains("两步验证") || body.contains("验证代码") || body.contains("two-step", true) ->
+                                    LoginOutcome.NeedWeb("账号开启了两步验证，请用应用内网页完成")
+                                else -> LoginOutcome.Failed("登录未成功，请检查账号或密码")
+                            }
+                        }
+                    }
+                }
+            }
+            outcome?.let { return it }
+            url = nextUrl ?: return LoginOutcome.Failed("登录响应异常，请用应用内网页登录")
+            isPost = false
+        }
+        return LoginOutcome.Failed("登录跳转次数过多，请用应用内网页登录")
+    }
+
+    fun normalizeUrl(raw: String): String {
+        val url = raw.trim()
+        return when {
+            url.startsWith("http://") || url.startsWith("https://") -> url
+            url.startsWith("/") -> BASE + url
+            else -> "$BASE/$url"
+        }
+    }
+
+    /** 不抛异常的原始 GET，供样本采集使用：返回状态码、正文和最终地址。 */
+    fun fetchRaw(rawUrl: String): RawPage {
+        val builder = Request.Builder().url(normalizeUrl(rawUrl))
+            .header("User-Agent", userAgent)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+        cookie()?.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
+        client.newCall(builder.build()).execute().use { resp ->
+            return RawPage(resp.code, resp.body?.string().orEmpty(), resp.request.url.toString())
+        }
+    }
+
+    private val noRedirect: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    class SubmitResult(
+        val code: Int,
+        val body: String,
+        val finalUrl: String
+    )
+
+    /** 提交表单并手动跟随站内重定向；不抛 468 之外的异常。 */
+    private fun submitForm(action: String, fields: List<Pair<String, String>>, referer: String): SubmitResult {
+        val form = FormBody.Builder()
+        fields.forEach { (k, v) -> form.add(k, v) }
+        val body = form.build()
+        var url = normalizeUrl(action)
+        var isPost = true
+        var lastCode = 0
+        var lastBody = ""
+        var finalUrl = url
+        var step = 0
+        while (step < 6) {
+            step++
+            val b = Request.Builder().url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+                .header("Referer", referer)
+                .header("Origin", BASE)
+            cookie()?.takeIf { it.isNotEmpty() }?.let { b.header("Cookie", it) }
+            if (isPost) b.post(body) else b.get()
+            var next: String? = null
+            noRedirect.newCall(b.build()).execute().use { resp ->
+                lastCode = resp.code
+                lastBody = resp.body?.string().orEmpty()
+                finalUrl = resp.request.url.toString()
+                val loc = resp.header("Location")
+                if (resp.code in 300..399 && loc != null) {
+                    val resolved = resp.request.url.resolve(loc)?.toString()
+                    if (resolved != null && (resolved.startsWith(BASE) || resolved.startsWith("https://minebbs.com/"))) {
+                        next = resolved
+                    }
+                }
+            }
+            if (lastCode == 468) throw ChallengeRequired()
+            if (next == null) break
+            url = next
+            isPost = false
+        }
+        return SubmitResult(lastCode, lastBody, finalUrl)
+    }
+
+    private fun interpretSubmit(res: SubmitResult, kind: String): FormResult {
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        val path = res.finalUrl.removePrefix(BASE).substringBefore("?")
+        val threadBase = Regex("""^/threads/[^/]+/""").find(path)?.value
+        if (threadBase != null && !path.contains("/reply") && !path.contains("/add-reply") && !path.contains("/post-thread")) {
+            return FormResult(true, null, BASE + threadBase)
+        }
+        if (res.body.contains("data-template=\"thread_view\"")) {
+            return FormResult(true, null, res.finalUrl)
+        }
+        return FormResult(
+            false,
+            "提交没有成功，可能内容被拦截或需要额外验证，可以改用应用内网页$kind",
+            null,
+            needWeb = true
+        )
+    }
+
+    /** 在帖子下回复。markdown=true 时按 MineBBS 的 [MD] 语法发送。 */
+    fun replyThread(threadId: String, text: String, markdown: Boolean = true): FormResult {
+        if (threadId.isBlank()) return FormResult(false, "无法识别帖子编号", null, needWeb = true)
+        if (text.isBlank()) return FormResult(false, "回复内容不能为空", null)
+        val pageUrl = "$BASE/threads/$threadId/reply"
+        val page = fetchRaw(pageUrl)
+        if (page.code == 468) throw ChallengeRequired()
+        if (page.url.contains("/login")) return FormResult(false, "请先登录后再回复", null)
+        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
+            return FormResult(false, "无法打开回复页面（HTTP ${page.code}）", null, needWeb = true)
+        }
+        val form = runCatching { ForumParser.parseReplyForm(page.body) }.getOrNull()
+            ?: return FormResult(false, "回复页面结构无法识别，请改用网页回复", null, needWeb = true)
+        val fields = mutableListOf(
+            "_xfToken" to form.token,
+            "message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text)
+        )
+        form.hidden.forEach { (k, v) -> fields.add(k to v) }
+        val res = submitForm(form.action, fields, pageUrl)
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        return interpretSubmit(res, "回复")
+    }
+
+    /** 在版块下发新主题。forumUrl 形如 https://www.minebbs.com/forums/news/ */
+    fun createThread(
+        forumUrl: String,
+        title: String,
+        text: String,
+        prefixId: String?,
+        license: String?,
+        sourceUrl: String?,
+        discussionType: String = "discussion",
+        pollQuestion: String? = null,
+        pollOptions: List<String> = emptyList(),
+        watchThread: Boolean = true,
+        markdown: Boolean = true
+    ): FormResult {
+        val t = title.trim()
+        if (t.isEmpty()) return FormResult(false, "标题不能为空", null)
+        if (text.isBlank()) return FormResult(false, "正文不能为空", null)
+        val pageUrl = forumUrl.trimEnd('/') + "/post-thread"
+        val page = fetchRaw(pageUrl)
+        if (page.code == 468) throw ChallengeRequired()
+        if (page.url.contains("/login")) return FormResult(false, "请先登录后再发帖", null)
+        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
+            return FormResult(false, "无法打开发帖页面（HTTP ${page.code}）", null, needWeb = true)
+        }
+        val form = runCatching { ForumParser.parsePostThreadForm(page.body) }.getOrNull()
+            ?: return FormResult(false, "发帖页面结构无法识别，请改用网页发帖", null, needWeb = true)
+        val fields = mutableListOf(
+            "_xfToken" to form.token,
+            "title" to t,
+            "message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text),
+            "discussion_type" to discussionType.ifBlank { form.defaultType }
+        )
+        if (!prefixId.isNullOrBlank()) fields.add("prefix_id[]" to prefixId)
+        if (!license.isNullOrBlank()) fields.add("custom_fields[cc_license]" to license)
+        if (!sourceUrl.isNullOrBlank()) fields.add("custom_fields[source_url]" to sourceUrl.trim())
+        if (discussionType == "poll") {
+            pollQuestion?.trim()?.takeIf { it.isNotEmpty() }?.let { fields.add("poll[question]" to it) }
+            pollOptions.map { it.trim() }.filter { it.isNotEmpty() }.take(20).forEach {
+                fields.add("poll[new_responses][]" to it)
+            }
+            fields.add("poll[max_votes_type]" to "single")
+            fields.add("poll[max_votes_value]" to "1")
+            fields.add("poll[change_vote]" to "1")
+            fields.add("poll[view_results_unvoted]" to "1")
+        }
+        if (watchThread) {
+            fields.add("watch_thread" to "1")
+            fields.add("_xfSet[watch_thread]" to "1")
+        }
+        form.hidden.forEach { (k, v) -> fields.add(k to v) }
+        val res = submitForm(form.action, fields, pageUrl)
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        return interpretSubmit(res, "发帖")
+    }
+
+    /** 回复一条私信会话。表单来自会话详情页，找到对应回复表单后调用。 */
+    fun replyConversation(pageUrl: String, form: ReplyForm, text: String, markdown: Boolean = true): FormResult {
+        if (text.isBlank()) return FormResult(false, "回复内容不能为空", null)
+        val fields = mutableListOf(
+            "_xfToken" to form.token,
+            "message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text)
+        )
+        form.hidden.forEach { (k, v) -> fields.add(k to v) }
+        val res = submitForm(form.action, fields, pageUrl)
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.finalUrl.contains("/direct-messages/")) return FormResult(true, null, res.finalUrl)
+        if (res.body.contains("data-template=\"conversation_view\"")) return FormResult(true, null, pageUrl)
+        return FormResult(false, "发送没有成功，可能被站点拦截，可以改用应用内网页回复", null, needWeb = true)
+    }
+
+    /** 搜索站内内容。type 为空表示全部，post 表示主题，resource 表示资源。 */
+    fun search(keywords: String, type: String): SearchOutcome {
+        val q = keywords.trim()
+        if (q.isEmpty()) return SearchOutcome(false, "请输入关键词", emptyList(), null)
+        val formUrl = "$BASE/search/" + if (type.isBlank()) "" else "?type=$type"
+        val page = fetchRaw(formUrl)
+        if (page.code == 468) throw ChallengeRequired()
+        if (page.url.contains("/login")) return SearchOutcome(false, "搜索需要登录，请先登录", emptyList(), null)
+        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
+            return SearchOutcome(false, "无法打开搜索页面（HTTP ${page.code}）", emptyList(), null)
+        }
+        val form = runCatching { ForumParser.parseSearchForm(page.body) }.getOrNull()
+            ?: return SearchOutcome(false, "搜索页面结构无法识别", emptyList(), null)
+        val fields = mutableListOf(
+            "_xfToken" to form.token,
+            "keywords" to q,
+            "order" to form.order
+        )
+        val searchType = type.ifBlank { form.searchType }
+        if (searchType.isNotBlank()) fields.add("search_type" to searchType)
+        val res = submitForm(form.action, fields, formUrl)
+        if (res.finalUrl.contains("/login")) return SearchOutcome(false, "搜索需要登录，请先登录", emptyList(), null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return SearchOutcome(false, err, emptyList(), res.finalUrl)
+        if (res.code >= 400) return SearchOutcome(false, "搜索失败（HTTP ${res.code}）", emptyList(), res.finalUrl)
+        val items = ForumParser.parseSearchResults(res.body)
+        val resultUrl = res.finalUrl.takeIf { it.contains("/search/") }
+        return SearchOutcome(true, null, items, resultUrl)
+    }
+
+    /** 同步 GET 一个论坛页面；Cookie 与 WebView 共享。Swift/锁屏线程外调用。 */
+    fun get(url: String): String {
+        val full = normalizeUrl(url)
+        val builder = Request.Builder().url(full)
+            .header("User-Agent", userAgent)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+        cookie()?.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
+        client.newCall(builder.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (resp.code == 468 || !ForumParser.isForumPage(body)) {
+                throw ChallengeRequired()
+            }
+            if (resp.code >= 400) {
+                throw HttpError(resp.code)
+            }
+            return body
+        }
+    }
+}
+
+object DataRepo {
+    private var homeCache: HomeData? = null
+
+    fun clear() {
+        homeCache = null
+    }
+
+    suspend fun home(force: Boolean = false): HomeData = withContext(Dispatchers.IO) {
+        val cached = homeCache
+        if (!force && cached != null) {
+            return@withContext cached
+        }
+        val data = ForumParser.parseHome(MineBbs.get("${MineBbs.BASE}/"))
+        homeCache = data
+        data
+    }
+
+    suspend fun forum(url: String): ForumData = withContext(Dispatchers.IO) {
+        ForumParser.parseForum(MineBbs.get(url))
+    }
+
+    suspend fun thread(url: String): ThreadData = withContext(Dispatchers.IO) {
+        ForumParser.parseThread(MineBbs.get(url))
+    }
+
+    suspend fun resources(url: String = "${MineBbs.BASE}/resources/"): ResourceListData =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseResourceList(MineBbs.get(url))
+        }
+
+    suspend fun resource(url: String): ResourceData = withContext(Dispatchers.IO) {
+        ForumParser.parseResource(MineBbs.get(url))
+    }
+
+    suspend fun loginForm(): LoginForm = withContext(Dispatchers.IO) {
+        ForumParser.parseLoginForm(MineBbs.get(MineBbs.LOGIN))
+    }
+
+    suspend fun login(login: String, password: String, remember: Boolean, token: String): LoginOutcome =
+        withContext(Dispatchers.IO) {
+            MineBbs.login(login, password, remember, token)
+        }
+
+    suspend fun account(): AccountInfo = withContext(Dispatchers.IO) {
+        ForumParser.parseAccount(MineBbs.get("${MineBbs.BASE}/account/"))
+    }
+
+    suspend fun alerts(): List<AlertItem> = withContext(Dispatchers.IO) {
+        ForumParser.parseAlerts(MineBbs.get("${MineBbs.BASE}/account/alerts"))
+    }
+
+    suspend fun conversations(): List<ConversationItem> = withContext(Dispatchers.IO) {
+        ForumParser.parseConversations(MineBbs.get("${MineBbs.BASE}/direct-messages/"))
+    }
+
+    suspend fun conversation(url: String): ConversationData = withContext(Dispatchers.IO) {
+        val html = MineBbs.get(url)
+        ForumParser.parseConversation(html).copy(url = url)
+    }
+
+    suspend fun member(url: String): MemberData = withContext(Dispatchers.IO) {
+        val html = MineBbs.get(url)
+        val data = ForumParser.parseMember(html)
+        if (data.url.isBlank()) data.copy(url = url) else data
+    }
+
+    suspend fun replyConversation(pageUrl: String, form: ReplyForm, text: String, markdown: Boolean = true): FormResult =
+        withContext(Dispatchers.IO) {
+            MineBbs.replyConversation(pageUrl, form, text, markdown)
+        }
+
+    suspend fun search(keywords: String, type: String): SearchOutcome = withContext(Dispatchers.IO) {
+        MineBbs.search(keywords, type)
+    }
+
+    suspend fun replyThread(threadId: String, text: String, markdown: Boolean = true): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.replyThread(threadId, text, markdown)
+    }
+
+    suspend fun threadForm(forumUrl: String): PostThreadForm = withContext(Dispatchers.IO) {
+        val pageUrl = forumUrl.trimEnd('/') + "/post-thread"
+        val page = MineBbs.fetchRaw(pageUrl)
+        if (page.code == 468) throw ChallengeRequired()
+        if (page.url.contains("/login")) throw IOException("请先登录后再发帖")
+        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) throw HttpError(page.code)
+        ForumParser.parsePostThreadForm(page.body)
+    }
+
+    suspend fun createThread(
+        forumUrl: String,
+        title: String,
+        text: String,
+        prefixId: String?,
+        license: String?,
+        sourceUrl: String?,
+        discussionType: String = "discussion",
+        pollQuestion: String? = null,
+        pollOptions: List<String> = emptyList(),
+        watchThread: Boolean = true,
+        markdown: Boolean = true
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.createThread(
+            forumUrl = forumUrl,
+            title = title,
+            text = text,
+            prefixId = prefixId,
+            license = license,
+            sourceUrl = sourceUrl,
+            discussionType = discussionType,
+            pollQuestion = pollQuestion,
+            pollOptions = pollOptions,
+            watchThread = watchThread,
+            markdown = markdown
+        )
+    }
+}
+
+/** 全局的验证闸门：任意页面遇到 ChallengeRequired 就打开内嵌 WebView 让用户/浏览器过验证，完成后通知所有页面重新加载。 */
+object AuthGate {
+    var visible = androidx.compose.runtime.mutableStateOf(false)
+    var finished = androidx.compose.runtime.mutableIntStateOf(0)
+
+    fun open() {
+        visible.value = true
+    }
+
+    fun complete() {
+        visible.value = false
+        DataRepo.clear()
+        finished.value += 1
+    }
+}

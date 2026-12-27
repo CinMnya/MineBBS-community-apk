@@ -1,0 +1,199 @@
+package net.cinmnya.minebbs.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import net.cinmnya.minebbs.data.AuthGate
+import net.cinmnya.minebbs.data.ChallengeRequired
+import net.cinmnya.minebbs.data.HttpError
+
+// ---------------------------------------------------------------- 加载状态
+
+sealed interface LoadState<out T> {
+    data object Loading : LoadState<Nothing>
+    data class Ok<T>(val value: T) : LoadState<T>
+    data class Error(val message: String, val needChallenge: Boolean = false) : LoadState<Nothing>
+}
+
+@Composable
+fun <T> rememberLoad(vararg keys: Any?, load: suspend () -> T): Pair<LoadState<T>, () -> Unit> {
+    var state by remember { mutableStateOf<LoadState<T>>(LoadState.Loading) }
+    var tick by remember { mutableIntStateOf(0) }
+    val gate = AuthGate.finished.value
+    LaunchedEffect(tick, gate, *keys) {
+        state = LoadState.Loading
+        state = try {
+            LoadState.Ok(load())
+        } catch (e: ChallengeRequired) {
+            AuthGate.open()
+            LoadState.Error("需要完成安全验证", true)
+        } catch (e: HttpError) {
+            LoadState.Error("服务器返回 HTTP ${e.code}")
+        } catch (e: Exception) {
+            LoadState.Error(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
+        }
+    }
+    return state to { tick += 1 }
+}
+
+@Composable
+fun <T> StateHost(
+    state: LoadState<T>,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit
+) {
+    when (state) {
+        is LoadState.Loading -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        is LoadState.Error -> Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = state.message,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onRetry) { Text("重试") }
+                    if (state.needChallenge) {
+                        TextButton(onClick = { AuthGate.open() }) { Text("去验证") }
+                    }
+                }
+            }
+        }
+        is LoadState.Ok -> content(state.value)
+    }
+}
+
+// ---------------------------------------------------------------- 通用小部件
+
+@Composable
+fun TopBar(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {}
+) {
+    val bg = MaterialTheme.colorScheme.surface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .statusBarsPadding()
+            .height(52.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+        } else {
+            Spacer(Modifier.size(12.dp))
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        actions()
+        Spacer(Modifier.size(8.dp))
+    }
+}
+
+@Composable
+fun RefreshAction(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+    }
+}
+
+@Composable
+fun PrefixTag(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(3.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = text,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun PriceTag(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .background(Color(0xFFFFF0D6), RoundedCornerShape(3.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = text,
+            color = Color(0xFF9A5B00),
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun RowDivider() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant)
+    )
+}
+
+fun escapeHtml(s: String): String = s
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")

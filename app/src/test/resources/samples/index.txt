@@ -1,0 +1,5 @@
+02-home.html	200	283635	MineBBS 我的世界中文论坛	https://www.minebbs.com/	2026-12-27 18:58:13
+03-forums-news.html	200	236687	新闻资讯 | MineBBS 我的世界中文论坛	https://www.minebbs.com/forums/news/	2026-12-27 18:58:23
+04-threads-51719.html	200	204486	教程攻略 - 手把手教你做最新的《我的世界》服务器任务，助你拿满4款披风！ | …	https://www.minebbs.com/threads/51719/#post-238331	2026-12-27 18:58:35
+01-resources-resources.html	200	257547	资源 | MineBBS 我的世界中文论坛	https://www.minebbs.com/resources/	2026-12-27 18:58:43
+05-resources-5934.html	200	155718	内核 - Nukkit-MOT | MineBBS 我的世界中文论坛	https://www.minebbs.com/resources/nukkit-mot.5934/	2026-12-27 18:58:46

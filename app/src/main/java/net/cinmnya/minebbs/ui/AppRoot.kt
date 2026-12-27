@@ -1,0 +1,281 @@
+package net.cinmnya.minebbs.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import net.cinmnya.minebbs.data.AuthGate
+import net.cinmnya.minebbs.data.DataRepo
+import net.cinmnya.minebbs.data.MineBbs
+
+sealed interface Route {
+    data class Forum(val url: String) : Route
+    data class Thread(val url: String) : Route
+    data class Resource(val url: String) : Route
+    data class Web(val url: String, val title: String, val refreshOnExit: Boolean = false) : Route
+    data object Login : Route
+    data object Search : Route
+    data class Reply(val threadUrl: String, val threadId: String) : Route
+    data class NewThread(val forumUrl: String, val forumTitle: String) : Route
+    data class Conversation(val url: String) : Route
+    data class ConversationReply(val url: String) : Route
+    data class Member(val url: String) : Route
+}
+
+private data class NavItem(val label: String, val icon: ImageVector)
+
+private val NAV_ITEMS = listOf(
+    NavItem("首页", Icons.Filled.Home),
+    NavItem("论坛", Icons.AutoMirrored.Filled.List),
+    NavItem("资源", Icons.Filled.ShoppingCart),
+    NavItem("消息", Icons.Filled.Email),
+    NavItem("我的", Icons.Filled.Person)
+)
+
+@Composable
+fun AppRoot() {
+    val stack = remember { mutableStateListOf<Route>() }
+    var tab by rememberSaveable { mutableStateOf(0) }
+
+    fun openUrl(raw: String) {
+        val clean = raw.trim().substringBefore("#")
+        if (clean.isEmpty() || !clean.startsWith("http")) return
+        if (!clean.startsWith(MineBbs.BASE)) {
+            stack.add(Route.Web(clean, "网页"))
+            return
+        }
+        val rest = clean.removePrefix(MineBbs.BASE)
+        if (rest.startsWith("/login")) {
+            stack.add(Route.Login)
+            return
+        }
+        val dm = Regex("""^/(?:direct-messages|conversations)/([^/?#]+)""").find(rest)
+        if (dm != null) {
+            val slug = dm.groupValues[1]
+            if (slug != "add" && slug != "popup" && slug != "replies") {
+                stack.add(Route.Conversation("${MineBbs.BASE}/direct-messages/$slug/"))
+                return
+            }
+        }
+        if (Regex("""^/members/[^/?#]+/?$""").matches(rest)) {
+            stack.add(Route.Member(clean.trimEnd('/') + "/"))
+            return
+        }
+        val thread = Regex("""^/threads/([^/?#]+)""").find(rest)
+        if (thread != null) {
+            stack.add(Route.Thread("${MineBbs.BASE}/threads/${thread.groupValues[1]}/"))
+            return
+        }
+        val res = Regex("""^/resources/([^/?#]+)""").find(rest)
+        if (res != null && res.groupValues[1] != "categories" && res.groupValues[1] != "authors") {
+            stack.add(Route.Resource("${MineBbs.BASE}/resources/${res.groupValues[1]}/"))
+            return
+        }
+        val forum = Regex("""^/forums/([^/?#]+)""").find(rest)
+        if (forum != null) {
+            stack.add(Route.Forum("${MineBbs.BASE}/forums/${forum.groupValues[1]}/"))
+            return
+        }
+        if (Regex("""^/posts/\d+""").containsMatchIn(rest)) {
+            stack.add(Route.Thread(clean))
+            return
+        }
+        if (Regex("""^/search/(\?.*)?$""").matches(rest)) {
+            stack.add(Route.Search)
+            return
+        }
+        stack.add(Route.Web(clean, "网页", refreshOnExit = rest.startsWith("/logout")))
+    }
+
+    fun refreshAll() {
+        DataRepo.clear()
+        AuthGate.finished.value += 1
+    }
+
+    BackHandler(enabled = stack.isNotEmpty()) {
+        stack.removeAt(stack.lastIndex)
+    }
+
+    if (AuthGate.visible.value) {
+        ChallengeScreen(onPassed = { AuthGate.complete() })
+        return
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        if (stack.isNotEmpty()) {
+            val route = stack.last()
+            val pop: () -> Unit = { stack.removeAt(stack.lastIndex) }
+            when (route) {
+                is Route.Forum -> ForumScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onComposeThread = { t -> stack.add(Route.NewThread(route.url, t)) }
+                )
+                is Route.Thread -> ThreadScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onReply = { id -> stack.add(Route.Reply(route.url, id)) },
+                    onOpenWeb = { stack.add(Route.Web(it, "帖子")) }
+                )
+                is Route.Conversation -> ConversationScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onReply = { stack.add(Route.ConversationReply(route.url)) },
+                    onOpenWeb = { stack.add(Route.Web(route.url, "私信")) }
+                )
+                is Route.ConversationReply -> ConversationReplyScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onDone = {
+                        pop()
+                        AuthGate.finished.value += 1
+                    },
+                    onOpenWeb = { stack.add(Route.Web(route.url, "私信")) }
+                )
+                is Route.Member -> MemberScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { stack.add(Route.Web(route.url, "会员资料")) }
+                )
+                is Route.Resource -> ResourceScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title, refreshOnExit = false)) }
+                )
+                is Route.Web -> WebScreen(
+                    url = route.url,
+                    title = route.title,
+                    closeOnLogin = route.url.contains("/login") || route.url.contains("/register"),
+                    onLoggedIn = {
+                        while (stack.isNotEmpty() && (stack.last() is Route.Web || stack.last() is Route.Login)) {
+                            stack.removeAt(stack.lastIndex)
+                        }
+                        refreshAll()
+                    },
+                    onBack = {
+                        pop()
+                        if (route.refreshOnExit) refreshAll()
+                    }
+                )
+                is Route.Login -> LoginScreen(
+                    onBack = pop,
+                    onDone = {
+                        pop()
+                        refreshAll()
+                    },
+                    onOpenWeb = { stack.add(Route.Web(MineBbs.LOGIN, "登录", refreshOnExit = false)) }
+                )
+                is Route.Search -> SearchScreen(
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title, refreshOnExit = false)) }
+                )
+                is Route.Reply -> {
+                    val replyPage = if (route.threadId.isNotBlank()) {
+                        "${MineBbs.BASE}/threads/${route.threadId}/reply"
+                    } else {
+                        route.threadUrl
+                    }
+                    ReplyScreen(
+                        threadUrl = route.threadUrl,
+                        threadId = route.threadId,
+                        onBack = pop,
+                        onDone = {
+                            pop()
+                            AuthGate.finished.value += 1
+                        },
+                        onOpenWeb = { stack.add(Route.Web(replyPage, "回复", refreshOnExit = false)) }
+                    )
+                }
+                is Route.NewThread -> NewThreadScreen(
+                    forumUrl = route.forumUrl,
+                    forumTitle = route.forumTitle,
+                    onBack = pop,
+                    onDone = { newUrl ->
+                        pop()
+                        AuthGate.finished.value += 1
+                        stack.add(Route.Thread(newUrl))
+                    },
+                    onOpenWeb = {
+                        stack.add(
+                            Route.Web(
+                                route.forumUrl.trimEnd('/') + "/post-thread",
+                                "发帖",
+                                refreshOnExit = false
+                            )
+                        )
+                    }
+                )
+            }
+        } else {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    NavigationBar {
+                        NAV_ITEMS.forEachIndexed { i, item ->
+                            NavigationBarItem(
+                                selected = tab == i,
+                                onClick = { tab = i },
+                                icon = { Icon(item.icon, contentDescription = item.label) },
+                                label = { Text(item.label) }
+                            )
+                        }
+                    }
+                }
+            ) { padding ->
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                ) {
+                    when (tab) {
+                        0 -> HomeScreen(::openUrl)
+                        1 -> ForumTabScreen(::openUrl)
+                        2 -> ResourcesTabScreen(::openUrl)
+                        3 -> MessagesTabScreen(
+                            onOpenUrl = ::openUrl,
+                            onLogin = { stack.add(Route.Login) }
+                        )
+                        else -> MeTabScreen(
+                            onOpenUrl = ::openUrl,
+                            onLogin = { stack.add(Route.Login) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

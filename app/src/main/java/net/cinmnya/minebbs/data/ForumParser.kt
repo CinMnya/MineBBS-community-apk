@@ -1,0 +1,858 @@
+package net.cinmnya.minebbs.data
+
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.io.IOException
+
+/**
+ * 基于 XenForo 2.3 页面结构的解析器。
+ * 每个公开方法都尽量“宽容”：找不到的字段留空，不抛异常；整体结构不对才抛 ParseError。
+ */
+object ForumParser {
+
+    class ParseError(message: String) : IOException(message)
+
+    fun isForumPage(html: String): Boolean = html.contains("data-template")
+
+    private fun cleanText(s: String?): String =
+        (s ?: "").replace(Regex("\\s+"), " ").trim()
+
+    private fun abs(url: String?, base: String): String? {
+        val u = url?.trim().orEmpty()
+        if (u.isEmpty()) return null
+        return when {
+            u.startsWith("http://") || u.startsWith("https://") -> u
+            u.startsWith("//") -> "https:$u"
+            u.startsWith("/") -> base.trimEnd('/') + u
+            u.startsWith("data:") || u.startsWith("javascript:") || u.startsWith("#") -> u
+            else -> base.trimEnd('/') + "/" + u
+        }
+    }
+
+    private fun titleWithout(el: Element?, base: String, vararg removeSelectors: String): String {
+        if (el == null) return ""
+        val c = el.clone()
+        for (sel in removeSelectors) {
+            c.select(sel).remove()
+        }
+        return cleanText(c.text())
+    }
+
+    private fun cleanBody(wrapper: Element, base: String): String {
+        val c = wrapper.clone()
+        c.select("script, style, noscript, link, meta").remove()
+        c.select("img").forEach { img ->
+            val src = img.attr("src").trim()
+            val dataSrc = img.attr("data-src").trim()
+            // 懒加载图片：优先使用 data-src 的真实地址，跳过 data: 占位图
+            val candidates = listOf(dataSrc, src).filter { it.isNotBlank() && !it.startsWith("data:") }
+            val chosen = candidates.firstOrNull { it.startsWith("http") || it.startsWith("/") || it.startsWith("//") }
+                ?: src.ifBlank { dataSrc }
+            if (chosen.isNotBlank()) {
+                abs(chosen, base)?.let { img.attr("src", it) }
+            }
+            img.removeAttr("srcset")
+            img.removeAttr("loading")
+            img.removeAttr("data-src")
+        }
+        c.allElements.forEach { el ->
+            val events = el.attributes().asList().map { it.key }.filter { it.startsWith("on") }
+            events.forEach { el.removeAttr(it) }
+        }
+        c.select("a").forEach { a ->
+            val href = a.attr("href").trim()
+            if (href.startsWith("javascript:", ignoreCase = true)) {
+                a.removeAttr("href")
+            } else if (href.isNotBlank()) {
+                abs(href, base)?.let { a.attr("href", it) }
+            }
+        }
+        // 关闭美化输出，保留 [MD] 区块里的原始换行（Markdown 语法依赖换行）
+        c.ownerDocument()?.outputSettings()?.prettyPrint(false)
+        return Markdown.renderMdBlocks(c.html())
+    }
+
+    // ------------------------------------------------------------------ 首页
+
+    fun parseHome(html: String): HomeData {
+        val doc = Jsoup.parse(html, BASE)
+        if (doc.selectFirst("[data-template]") == null) {
+            throw ParseError("不是论坛页面")
+        }
+
+        val carousel = doc.select("[data-widget-key=forum_slide] .swiper-slide").mapNotNull { slide ->
+            val a = slide.select("a").firstOrNull { it.selectFirst("img") != null } ?: return@mapNotNull null
+            val img = a.selectFirst("img") ?: return@mapNotNull null
+            val src = abs(img.attr("src"), BASE) ?: return@mapNotNull null
+            CarouselItem(image = src, link = abs(a.attr("href"), BASE).orEmpty())
+        }.distinctBy { it.image }
+
+        val featured = doc.select("[data-widget-key=featured_content] .carousel-item").mapNotNull { item ->
+            val a = item.selectFirst(".contentRow-title a") ?: return@mapNotNull null
+            val minor = item.selectFirst(".contentRow-minor")
+            val parts = minor?.select("li")?.map { cleanText(it.text()) }.orEmpty()
+            val timeText = minor?.selectFirst("time")?.text()?.let { cleanText(it) }
+            val reply = parts.firstOrNull { it.startsWith("回复") }
+                ?.replace(Regex("回复[:：]\\s*"), "")?.trim()
+            FeaturedItem(
+                title = cleanText(a.text()),
+                link = abs(a.attr("href"), BASE).orEmpty(),
+                excerpt = cleanText(item.selectFirst(".contentRow-lesser")?.text().orEmpty()).take(120),
+                author = minor?.selectFirst(".username")?.text()?.let { cleanText(it) },
+                date = timeText,
+                replies = reply
+            )
+        }
+
+        val categories = doc.select(".block--category").mapIndexedNotNull { idx, block ->
+            val header = block.selectFirst(".block-header") ?: return@mapIndexedNotNull null
+            val title = cleanText(header.selectFirst("a")?.text() ?: header.text())
+            val desc = header.selectFirst(".block-desc")?.text()?.let { cleanText(it) }
+            val body = block.selectFirst(".block-body") ?: return@mapIndexedNotNull null
+            val nodes = body.children().filter { it.hasClass("node") }.mapNotNull { node ->
+                val titleEl = node.selectFirst(".node-title a") ?: return@mapNotNull null
+                val extra = node.selectFirst(".node-extra")
+                val stats = node.selectFirst(".node-stats")?.let { s ->
+                    s.select("dl").joinToString(" · ") { dl -> cleanText(dl.text()) }.ifEmpty { null }
+                }
+                HomeNode(
+                    id = "cat-$idx-" + cleanText(titleEl.text()) + "-" + titleEl.attr("href"),
+                    title = cleanText(titleEl.text()),
+                    url = abs(titleEl.attr("href"), BASE).orEmpty(),
+                    description = node.selectFirst(".node-description")?.text()?.let { cleanText(it) },
+                    stats = stats,
+                    latestTitle = extra?.selectFirst(".node-extra-title")?.let {
+                        cleanText(it.clone().apply { select(".label, .label-append").remove() }.text())
+                    },
+                    latestUrl = abs(extra?.selectFirst(".node-extra-title")?.attr("href"), BASE),
+                    latestAuthor = extra?.selectFirst(".username")?.text()?.let { cleanText(it) },
+                    latestDate = extra?.selectFirst("time")?.text()?.let { cleanText(it) },
+                    avatar = abs(extra?.selectFirst("img")?.attr("src"), BASE),
+                    isCategory = node.hasClass("node--category")
+                )
+            }
+            HomeCategory(id = "cat-$idx", title = title, description = desc, nodes = nodes)
+        }.filter { it.nodes.isNotEmpty() }
+
+        val latest = doc.select("[data-widget-key=thread] .block-row").mapNotNull { row ->
+            val main = row.selectFirst(".contentRow-main") ?: return@mapNotNull null
+            val titleLink = main.children().firstOrNull { it.tagName() == "a" } ?: return@mapNotNull null
+            val prefix = titleLink.selectFirst(".label")?.text()?.let { cleanText(it) }
+            val title = cleanText(
+                titleLink.clone().apply { select(".label, .label-append").remove() }.text()
+            )
+            val ul = main.selectFirst(".contentRow-minor ul")
+            val lis = ul?.select("li")?.map { cleanText(it.text()) }.orEmpty()
+            val timeText = ul?.selectFirst("time")?.text()?.let { cleanText(it) }
+            val replyText = lis.firstOrNull { it.startsWith("回复") }
+            val author = lis.firstOrNull { it != timeText && !it.startsWith("回复") }
+            LatestThread(
+                title = title,
+                url = abs(titleLink.attr("href"), BASE).orEmpty(),
+                prefix = prefix,
+                author = author,
+                date = timeText,
+                replies = replyText?.replace(Regex("回复[:：]\\s*"), "")?.trim(),
+                forum = main.select("a[href^='/forums/']").firstOrNull()?.text()?.let { cleanText(it) },
+                avatar = abs(row.selectFirst("img")?.attr("src"), BASE)
+            )
+        }
+
+        val latestResources = doc.select("[data-widget-key=xfrm_forum_overview_new_resources] li.block-row").mapNotNull { row ->
+            val main = row.selectFirst(".contentRow-main") ?: return@mapNotNull null
+            val titleLink = main.children().firstOrNull { it.tagName() == "a" } ?: return@mapNotNull null
+            val labels = titleLink.select(".label, .resTag").map { cleanText(it.text()) }.filter { it.isNotEmpty() }
+            val title = cleanText(
+                titleLink.clone().apply { select(".label, .resTag, .label-append").remove() }.text()
+            )
+            if (title.isEmpty()) return@mapNotNull null
+            val author = main.select(".contentRow-minor li").filter { it.selectFirst("time") == null }
+                .map { cleanText(it.text()) }.firstOrNull { it.isNotEmpty() }
+            LatestResource(
+                title = title,
+                url = abs(titleLink.attr("href"), BASE).orEmpty(),
+                icon = abs(row.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                labels = labels,
+                blurb = main.selectFirst(".contentRow-lesser")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                author = author,
+                date = main.selectFirst("time")?.text()?.let { cleanText(it) }
+            )
+        }
+
+        val latestReplies = doc.select("[data-widget-key=post] li.block-row").mapNotNull { row ->
+            val main = row.selectFirst(".contentRow-main") ?: return@mapNotNull null
+            val titleLink = main.children().firstOrNull { it.tagName() == "a" } ?: return@mapNotNull null
+            val prefix = titleLink.selectFirst(".label")?.text()?.let { cleanText(it) }
+            val title = cleanText(
+                titleLink.clone().apply { select(".label, .label-append").remove() }.text()
+            )
+            if (title.isEmpty()) return@mapNotNull null
+            val author = main.select(".contentRow-minor li").filter { it.selectFirst("time") == null }
+                .map { cleanText(it.text()) }.firstOrNull { it.isNotEmpty() }
+            LatestThread(
+                title = title,
+                url = abs(titleLink.attr("href"), BASE).orEmpty().replace(Regex("/(unread|latest)/?$"), "/"),
+                prefix = prefix,
+                author = author,
+                date = main.selectFirst("time")?.text()?.let { cleanText(it) },
+                replies = null,
+                forum = main.select("a[href^='/forums/']").lastOrNull()?.text()?.let { cleanText(it) },
+                avatar = abs(row.selectFirst("img")?.attr("src"), BASE)
+            )
+        }
+
+        return HomeData(
+            carousel = carousel,
+            featured = featured,
+            categories = categories,
+            latestThreads = latest,
+            latestResources = latestResources,
+            latestReplies = latestReplies
+        )
+    }
+
+    // ------------------------------------------------------------------ 版块
+
+    fun parseForum(html: String): ForumData {
+        val doc = Jsoup.parse(html, BASE)
+        if (doc.selectFirst(".structItem--thread") == null && doc.selectFirst(".p-title-value") == null) {
+            throw ParseError("版块页面结构无法识别")
+        }
+        val title = titleWithout(doc.selectFirst(".p-title-value"), BASE, ".label", ".label-append", "a.button")
+            .ifEmpty { cleanText(doc.selectFirst(".p-title-value")?.text().orEmpty()) }
+        val description = doc.selectFirst(".p-description")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+
+        val threads = doc.select(".structItem--thread").mapNotNull { item ->
+            val titleWrap = item.selectFirst(".structItem-title") ?: return@mapNotNull null
+            val link = titleWrap.select("a").lastOrNull { !it.hasClass("labelLink") } ?: return@mapNotNull null
+            val prefix = titleWrap.selectFirst(".label")?.text()?.let { cleanText(it) }
+            val stats = mutableMapOf<String, String>()
+            item.select(".structItem-cell--meta dl").forEach { dl ->
+                val k = cleanText(dl.selectFirst("dt")?.text())
+                val v = cleanText(dl.selectFirst("dd")?.text())
+                if (k.isNotEmpty()) stats[k] = v
+            }
+            val dateEl = item.selectFirst(".structItem-minor time")
+            ThreadSummary(
+                title = cleanText(link.clone().apply { select(".label").remove() }.text()),
+                url = abs(link.attr("href"), BASE).orEmpty(),
+                prefix = prefix,
+                author = item.selectFirst(".structItem-minor .username")?.text()?.let { cleanText(it) },
+                date = dateEl?.let { cleanText(it.text()) },
+                replies = stats["回复"],
+                views = stats["查看"],
+                sticky = item.hasClass("structItem--sticky") || item.selectFirst(".structItem-status--sticky") != null,
+                avatar = abs(item.selectFirst(".structItem-cell--icon img")?.attr("src"), BASE)
+            )
+        }
+
+        return ForumData(
+            title = title,
+            description = description,
+            threads = threads,
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+        )
+    }
+
+    // ------------------------------------------------------------------ 帖子
+
+    fun parseThread(html: String): ThreadData {
+        val doc = Jsoup.parse(html, BASE)
+        val titleEl = doc.selectFirst(".p-title-value")
+        if (titleEl == null && doc.selectFirst("article.message") == null) {
+            throw ParseError("帖子页面结构无法识别")
+        }
+        val prefix = titleEl?.selectFirst(".label")?.text()?.let { cleanText(it) }
+        val title = titleWithout(titleEl, BASE, ".label", ".label-append", ".u-muted")
+
+        val posts = doc.select("article.message").mapNotNull { item ->
+            val wrapper = item.selectFirst(".message-body .bbWrapper")
+                ?: item.selectFirst(".message-body") ?: return@mapNotNull null
+            val author = item.attr("data-author").ifBlank {
+                item.selectFirst(".message-name .username")?.text().orEmpty()
+            }
+            val floor = item.select(".message-attribution-opposite a")
+                .map { cleanText(it.text()) }
+                .firstOrNull { it.startsWith("#") }
+            val timeText = item.selectFirst(".message-attribution time")?.text()?.let { cleanText(it) }
+            val avatar = abs(
+                item.selectFirst(".message-cell--user .message-avatar img")?.attr("src")
+                    ?: item.selectFirst(".message-cell--user img.avatar")?.attr("src"),
+                BASE
+            )
+            val userTitle = item.selectFirst(".userTitle")?.text()?.let { cleanText(it) }
+            val reactions = item.selectFirst(".reactionsBar")?.let { bar ->
+                val t = cleanText(bar.text())
+                if (t.isEmpty()) null else t.take(80)
+            }
+            Post(
+                id = item.attr("data-content").ifBlank { item.id() },
+                author = cleanText(author),
+                avatar = avatar,
+                userTitle = userTitle,
+                date = timeText,
+                floor = floor,
+                bodyHtml = cleanBody(wrapper, BASE),
+                reactions = reactions,
+                isStarter = item.hasClass("message-threadStarterPost")
+            )
+        }
+        if (posts.isEmpty()) {
+            throw ParseError("没有解析到帖子内容")
+        }
+        val id = doc.selectFirst("html")?.attr("data-content-key")?.substringAfterLast("-") ?: ""
+        val starter = posts.firstOrNull { it.isStarter } ?: posts.first()
+        return ThreadData(
+            id = id,
+            title = title.ifEmpty { cleanText(doc.title()) },
+            prefix = prefix,
+            author = starter.author,
+            date = starter.date,
+            posts = posts,
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+        )
+    }
+
+    // ------------------------------------------------------------------ 资源列表
+
+    fun parseResourceList(html: String): ResourceListData {
+        val doc = Jsoup.parse(html, BASE)
+        if (doc.selectFirst("[data-template]") == null) {
+            throw ParseError("不是论坛页面")
+        }
+        val items = doc.select(".structItem--resource").mapNotNull { item ->
+            val titleWrap = item.selectFirst(".structItem-title") ?: return@mapNotNull null
+            val link = titleWrap.select("a").lastOrNull { !it.hasClass("labelLink") } ?: return@mapNotNull null
+            val price = titleWrap.selectFirst(".label--primary")?.let { cleanText(it.text()) }
+            val labels = titleWrap.select(".label").map { cleanText(it.text()) }
+                .filter { it.isNotEmpty() && (price == null || it != price) }
+            val rating = item.selectFirst(".ratingStars")?.attr("title")
+                ?.replace("星", "")?.trim()?.let { if (it == "0.00" || it == "0") null else it }
+            val ratingCount = item.selectFirst(".ratingStarsRow-text")?.let { cleanText(it.text()) }
+                ?.let { if (it.startsWith("0 ")) null else it }
+            ResourceSummary(
+                title = cleanText(link.clone().apply { select(".label, .label-append").remove() }.text()),
+                url = abs(link.attr("href"), BASE).orEmpty(),
+                icon = abs(item.selectFirst(".structItem-cell--icon a[href^='/resources/'] img")?.attr("src"), BASE),
+                labels = labels,
+                price = price,
+                version = titleWrap.selectFirst(".u-muted")?.text()?.let { cleanText(it) },
+                author = item.selectFirst(".structItem-minor .username")?.text()?.let { cleanText(it) },
+                category = item.selectFirst(".structItem-minor a[href*='/resources/categories/']")
+                    ?.text()?.let { cleanText(it) },
+                blurb = item.selectFirst(".structItem-resourceTagLine")?.text()?.let { cleanText(it) },
+                rating = rating,
+                ratingCount = ratingCount,
+                downloads = item.selectFirst(".structItem-metaItem--downloads dd")?.text()?.let { cleanText(it) },
+                updated = item.selectFirst(".structItem-metaItem--lastUpdate time")?.text()?.let { cleanText(it) }
+            )
+        }
+        return ResourceListData(
+            items = items,
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+        )
+    }
+
+    // ------------------------------------------------------------------ 资源详情
+
+    fun parseResource(html: String): ResourceData {
+        val doc = Jsoup.parse(html, BASE)
+        val header = doc.selectFirst(".p-body-header")
+        val titleEl = header?.selectFirst(".p-title-value") ?: doc.selectFirst(".p-title-value")
+        if (titleEl == null) {
+            throw ParseError("资源页面结构无法识别")
+        }
+        val prefix = titleEl.selectFirst(".label")?.text()?.let { cleanText(it) }
+        val version = titleEl.selectFirst(".u-muted")?.text()?.let { cleanText(it) }
+        val title = titleWithout(titleEl, BASE, ".label", ".label-append", ".u-muted")
+        val icon = abs(header?.selectFirst(".contentRow-figure img, .avatar img")?.attr("src"), BASE)
+        val desc = header?.selectFirst(".p-description")
+        val author = desc?.selectFirst(".username")?.text()?.let { cleanText(it) }
+        val created = desc?.selectFirst("time")?.text()?.let { cleanText(it) }
+        val tags = desc?.select("a.tagItem")?.map { cleanText(it.text()) }
+            ?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+        val fields = doc.select(".resourceBody-fields dl").mapNotNull { dl ->
+            val n = dl.selectFirst("dt")?.text()?.let { cleanText(it) } ?: return@mapNotNull null
+            val v = dl.selectFirst("dd")?.text()?.let { cleanText(it) } ?: ""
+            ResourceField(n, v)
+        }
+        val bodyEl = doc.selectFirst(".resourceBody .bbWrapper") ?: doc.selectFirst(".resourceBody")
+        val bodyHtml = if (bodyEl != null) cleanBody(bodyEl, BASE) else ""
+        val downloadA = header?.selectFirst(".p-title-pageAction a.button")
+            ?: doc.selectFirst("a[href*='/download']")
+        val discussA = doc.select("a[href^='/threads/']").firstOrNull {
+            val t = it.text()
+            t.contains("参与讨论") || t.trim() == "讨论"
+        }
+        val id = doc.selectFirst("html")?.attr("data-content-key")?.substringAfterLast("-") ?: ""
+        return ResourceData(
+            id = id,
+            title = title,
+            prefix = prefix,
+            version = version,
+            icon = icon,
+            author = author,
+            created = created,
+            tags = tags,
+            fields = fields,
+            bodyHtml = bodyHtml,
+            downloadUrl = downloadA?.attr("href")?.let { abs(it, BASE) },
+            downloadLabel = downloadA?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() },
+            discussUrl = discussA?.attr("href")?.let { abs(it, BASE) }
+        )
+    }
+
+
+    // ------------------------------------------------------------------ 登录 / 账户 / 消息
+
+    fun parseLoginForm(html: String): LoginForm {
+        val doc = Jsoup.parse(html, BASE)
+        val form = doc.selectFirst("form[action*='/login/login']") ?: doc.selectFirst("form[action*='login']")
+        val scope: Element = form ?: doc
+        val token = scope.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+        val captchaSelector = ".captcha, [data-xf-init*=captcha], .g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*=captcha], iframe[src*=turnstile]"
+        val hasCaptcha = scope.selectFirst(captchaSelector) != null ||
+            doc.selectFirst("iframe[src*=captcha], iframe[src*=turnstile], .cf-turnstile") != null
+        return LoginForm(token = token, hasCaptcha = hasCaptcha)
+    }
+
+    /** 从登录失败页面里取站点返回的错误提示。 */
+    fun loginError(html: String): String? {
+        val doc = Jsoup.parse(html, BASE)
+        val el = doc.selectFirst(".blockMessage--error")
+            ?: doc.selectFirst(".formRow-error")
+            ?: doc.selectFirst(".flashMessage--error")
+            ?: doc.selectFirst(".alert--error")
+        return cleanText(el?.text()).takeIf { it.isNotEmpty() }?.take(200)
+    }
+
+    fun parseAccount(html: String): AccountInfo {
+        val doc = Jsoup.parse(html, BASE)
+        val userLink = doc.selectFirst(".p-navgroup--member .p-navgroup-link--user")
+            ?: doc.selectFirst(".p-navgroup-link--user")
+        val username = userLink?.selectFirst(".p-navgroup-linkText")?.text()?.let { cleanText(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: userLink?.attr("title")?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            ?: doc.selectFirst(".p-description .username")?.text()?.let { cleanText(it) }
+            ?: doc.selectFirst(".message-name .username")?.text()?.let { cleanText(it) }
+        val avatarImg = userLink?.selectFirst(".avatar img, img.avatar, img[src*='/data/avatars/']")
+            ?: doc.selectFirst(".p-navgroup--member .avatar img")
+            ?: doc.selectFirst(".p-navgroup--member img")
+        val avatar = abs(avatarImg?.attr("src"), BASE)
+        val userId = avatarImg?.attr("data-user-id")?.takeIf { it.isNotBlank() }
+            ?: userLink?.selectFirst("[data-user-id]")?.attr("data-user-id")?.takeIf { it.isNotBlank() }
+            ?: avatarImg?.className()?.let { Regex("""avatar-u(\d+)-""").find(it)?.groupValues?.get(1) }
+        val profileUrl = userId?.let { "$BASE/members/$it/" }
+        return AccountInfo(username = username, avatar = avatar, userId = userId, profileUrl = profileUrl)
+    }
+
+    fun parseAlerts(html: String): List<AlertItem> {
+        val doc = Jsoup.parse(html, BASE)
+        val alerts = doc.select("li.alert, .alert[data-alert-id]")
+        val fromAlerts = alerts.mapNotNull { row ->
+            val main = row.selectFirst(".contentRow-main") ?: return@mapNotNull null
+            val alertId = row.attr("data-alert-id").trim()
+            val clone = main.clone()
+            clone.select(".contentRow-minor").remove()
+            // 优先用 XenForo 标记的整行链接：关注通知指向对方资料，金粒通知指向积分记录，回复通知指向帖子
+            val faux = main.selectFirst("a.fauxBlockLink-blockLink[href]")?.attr("href")?.trim().orEmpty()
+            val link = if (faux.isNotEmpty()) faux else clone.select("a[href]").firstOrNull { a ->
+                val h = a.attr("href")
+                !h.contains("/members/") && !h.contains("alert-toggle")
+            }?.attr("href").orEmpty()
+            val url = abs(link, BASE)
+                ?: abs(row.selectFirst(".contentRow-figure a[href]")?.attr("href"), BASE)
+                ?: BASE
+            val title = cleanText(clone.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val who = clone.selectFirst("a.username")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+                ?: row.selectFirst(".contentRow-figure img")?.attr("alt")?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            val date = row.selectFirst("time")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            val avatar = abs(row.selectFirst(".contentRow-figure img")?.attr("src"), BASE)
+            val cls = row.className()
+            val unread = cls.contains("alert--unread") || cls.contains("is-unread") || row.hasClass("unread")
+            AlertItem(
+                title = title,
+                url = url,
+                who = who,
+                date = date,
+                snippet = null,
+                avatar = avatar,
+                unread = unread,
+                id = alertId
+            )
+        }
+        if (fromAlerts.isNotEmpty()) return fromAlerts
+
+        val rows = doc.select(".contentRow")
+        val fromRows = rows.mapNotNull { row ->
+            val a = row.selectFirst(".contentRow-title a") ?: return@mapNotNull null
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val title = cleanText(a.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val minor = row.selectFirst(".contentRow-minor")
+            AlertItem(
+                title = title,
+                url = href,
+                who = minor?.selectFirst(".username")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                date = minor?.selectFirst("time")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                snippet = row.selectFirst(".contentRow-snippet")?.text()?.let { cleanText(it) }?.take(100)?.takeIf { it.isNotEmpty() },
+                avatar = abs(row.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                id = row.attr("data-alert-id").trim()
+            )
+        }
+        if (fromRows.isNotEmpty()) return fromRows
+
+        return doc.select(".block-row").mapNotNull { row ->
+            val a = row.selectFirst("h3 a, .title a, a[href*='/posts/'], a[href*='/threads/']")
+                ?: return@mapNotNull null
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val title = cleanText(a.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val minor = row.selectFirst(".contentRow-minor, .minor")
+            AlertItem(
+                title = title,
+                url = href,
+                who = minor?.selectFirst(".username")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                date = row.selectFirst("time")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                snippet = null,
+                avatar = abs(row.selectFirst("img.avatar")?.attr("src"), BASE)
+            )
+        }
+    }
+
+    fun parseConversations(html: String): List<ConversationItem> {
+        val doc = Jsoup.parse(html, BASE)
+        val me = doc.selectFirst(".p-navgroup-link--user")?.let { el ->
+            cleanText(el.selectFirst(".p-navgroup-linkText")?.text() ?: el.attr("title"))
+        }?.takeIf { it.isNotEmpty() }
+        fun isConvLink(href: String): Boolean =
+            href.contains("/direct-messages/") || href.contains("/conversations/")
+
+        val structs = doc.select(".structItem--conversation")
+        val fromStruct = structs.mapNotNull { item ->
+            val a = item.selectFirst(".structItem-title a[href]")
+                ?: item.selectFirst("a.structItem-title[href]")
+                ?: return@mapNotNull null
+            val rawHref = a.attr("href").trim()
+            if (!isConvLink(rawHref)) return@mapNotNull null
+            val cleanHref = rawHref.replace(Regex("/(unread|latest)/?$"), "/")
+            val url = abs(cleanHref, BASE) ?: return@mapNotNull null
+            val title = cleanText(a.clone().apply { select(".label, .label-append").remove() }.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val people = item.select(".structItem-parts .username, .structItem-minor .username")
+                .map { cleanText(it.text()) }
+                .filter { it.isNotEmpty() && it != me }
+                .distinct()
+            val date = (item.selectFirst(".structItem-startDate time") ?: item.selectFirst("time"))?.text()
+                ?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            val avatar = abs(item.selectFirst(".structItem-cell--icon img")?.attr("src"), BASE)
+            val replies = item.select(".structItem-cell--meta dt")
+                .firstOrNull { cleanText(it.text()).contains("回复") }
+                ?.nextElementSibling()?.text()?.trim()?.toIntOrNull()
+            ConversationItem(
+                title = title,
+                url = url,
+                participants = people.joinToString("、").takeIf { it.isNotEmpty() },
+                date = date,
+                unread = rawHref.trimEnd('/').endsWith("/unread") || item.hasClass("structItem--unread"),
+                avatar = avatar,
+                replies = replies,
+                id = cleanHref
+            )
+        }
+        if (fromStruct.isNotEmpty()) return fromStruct
+
+        return doc.select(".contentRow").mapNotNull { row ->
+            val a = row.selectFirst(".contentRow-title a[href*='/direct-messages/']")
+                ?: row.selectFirst("a[href*='/direct-messages/']")
+                ?: row.selectFirst(".contentRow-title a[href*='/conversations/']")
+                ?: row.selectFirst("a[href*='/conversations/']")
+                ?: return@mapNotNull null
+            val rawHref = a.attr("href").trim()
+            val url = abs(rawHref.replace(Regex("/(unread|latest)/?$"), "/"), BASE) ?: return@mapNotNull null
+            val title = cleanText(a.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val minor = row.selectFirst(".contentRow-minor")
+            ConversationItem(
+                title = title,
+                url = url,
+                participants = minor?.select(".username")?.map { cleanText(it.text()) }
+                    ?.filter { it.isNotEmpty() && it != me }
+                    ?.distinct()?.joinToString("、")?.takeIf { it.isNotEmpty() },
+                date = minor?.selectFirst("time")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                unread = row.hasClass("contentRow--unread") || rawHref.trimEnd('/').endsWith("/unread"),
+                avatar = abs(row.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                id = rawHref
+            )
+        }
+    }
+
+    /** 从表单提交结果页面里提取错误提示。 */
+    fun formError(html: String): String? {
+        val doc = Jsoup.parse(html, BASE)
+        val selectors = listOf(
+            ".blockMessage--error",
+            ".formRow-error",
+            ".errorMessage",
+            ".flashMessage--error",
+            ".alert--error",
+            ".formRow--error .formRow-explain"
+        )
+        for (sel in selectors) {
+            val el = doc.selectFirst(sel) ?: continue
+            val text = cleanText(el.text())
+            if (text.isNotEmpty()) return text.take(200)
+        }
+        return null
+    }
+
+    fun parseSearchForm(html: String): SearchForm {
+        val doc = Jsoup.parse(html, BASE)
+        val candidates = doc.select("form[action*='/search/search']")
+        val form = candidates.firstOrNull {
+            it.selectFirst("input[name=keywords]") != null && it.selectFirst("input[name=_xfToken]") != null
+        } ?: throw ParseError("搜索页面结构无法识别")
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+        if (token.isEmpty()) throw ParseError("搜索表单缺少校验参数")
+        val searchType = form.selectFirst("input[name=search_type]")?.attr("value").orEmpty()
+        val order = form.selectFirst("input[name=order][checked]")?.attr("value")?.ifBlank { "relevance" } ?: "relevance"
+        val action = abs(form.attr("action"), BASE) ?: "$BASE/search/search"
+        return SearchForm(action, token, searchType, order)
+    }
+
+    fun parseSearchResults(html: String): List<SearchItem> {
+        val doc = Jsoup.parse(html, BASE)
+        val rows = doc.select(".contentRow")
+        val fromRows = rows.mapNotNull { row ->
+            val titleLink = row.selectFirst(".contentRow-title a[href]") ?: return@mapNotNull null
+            val href = titleLink.attr("href").trim()
+            if (href.isEmpty() || href.startsWith("#") || href.startsWith("javascript:", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val url = abs(href, BASE) ?: return@mapNotNull null
+            val title = cleanText(titleLink.clone().apply { select(".label").remove() }.text())
+            if (title.isEmpty()) return@mapNotNull null
+            val snippet = row.selectFirst(".contentRow-snippet")?.text()?.let { cleanText(it) }
+                ?.take(140)?.takeIf { it.isNotEmpty() }
+            val minor = row.selectFirst(".contentRow-minor")
+            val author = minor?.selectFirst(".username")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            val date = minor?.selectFirst("time")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+            SearchItem(title = title, url = url, snippet = snippet, author = author, date = date, meta = null)
+        }
+        if (fromRows.isNotEmpty()) return fromRows
+
+        return doc.select(".structItem--thread").mapNotNull { item ->
+            val a = item.selectFirst(".structItem-title a[href]") ?: return@mapNotNull null
+            val url = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val title = cleanText(a.text())
+            if (title.isEmpty()) return@mapNotNull null
+            SearchItem(
+                title = title,
+                url = url,
+                snippet = null,
+                author = item.selectFirst(".username")?.text()?.let { cleanText(it) },
+                date = item.selectFirst("time")?.text()?.let { cleanText(it) },
+                meta = null
+            )
+        }
+    }
+
+    fun parseReplyForm(html: String): ReplyForm {
+        val doc = Jsoup.parse(html, BASE)
+        val form = doc.selectFirst("form[action*='/add-reply']")
+            ?: doc.selectFirst(".p-body-pageContent form[data-xf-init*=attachment-manager]")
+            ?: throw ParseError("回复页面结构无法识别")
+        val action = abs(form.attr("action"), BASE) ?: throw ParseError("回复表单地址无法识别")
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+        if (token.isEmpty()) throw ParseError("回复表单缺少校验参数")
+        val hidden = mutableMapOf<String, String>()
+        listOf("attachment_hash", "attachment_hash_combined").forEach { name ->
+            form.selectFirst("input[name=$name]")?.attr("value")
+                ?.takeIf { it.isNotBlank() }?.let { hidden[name] = it }
+        }
+        return ReplyForm(action = action, token = token, hidden = hidden)
+    }
+
+    fun parsePostThreadForm(html: String): PostThreadForm {
+        val doc = Jsoup.parse(html, BASE)
+        val form = doc.selectFirst(".p-body-pageContent form[action*='/post-thread']")
+            ?: doc.selectFirst("form[action*='/post-thread']")
+            ?: throw ParseError("发帖页面结构无法识别")
+        val action = abs(form.attr("action"), BASE) ?: throw ParseError("发帖表单地址无法识别")
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+        if (token.isEmpty()) throw ParseError("发帖表单缺少校验参数")
+        val hidden = mutableMapOf<String, String>()
+        listOf("attachment_hash", "attachment_hash_combined").forEach { name ->
+            form.selectFirst("input[name=$name]")?.attr("value")
+                ?.takeIf { it.isNotBlank() }?.let { hidden[name] = it }
+        }
+        fun options(selector: String): List<SelectOption> =
+            form.select("$selector option").mapNotNull { opt ->
+                val v = opt.attr("value")
+                if (v.isBlank()) null else SelectOption(value = v, label = cleanText(opt.text()))
+            }
+        val prefixes = options("select[name='prefix_id[]']")
+        val licenses = options("select[name='custom_fields[cc_license]']")
+        val hasSourceUrl = form.selectFirst("input[name='custom_fields[source_url]']") != null
+        val types = form.select("input[name=discussion_type][type=radio]").mapNotNull { input ->
+            val v = input.attr("value").trim()
+            if (v.isEmpty()) return@mapNotNull null
+            val label = input.closest("label")?.let { lab ->
+                cleanText(lab.clone().apply { select("input, i, svg, .inputTypes-icon").remove() }.text())
+            }?.takeIf { it.isNotEmpty() } ?: v
+            SelectOption(value = v, label = label)
+        }.distinctBy { it.value }
+        val defaultType = form.selectFirst("input[name=discussion_type][checked]")?.attr("value")
+            ?.takeIf { it.isNotBlank() } ?: types.firstOrNull()?.value ?: "discussion"
+        val hasPollFields = form.selectFirst("input[name='poll[question]'], textarea[name='poll[question]']") != null
+        return PostThreadForm(
+            action = action,
+            token = token,
+            hidden = hidden,
+            prefixes = prefixes,
+            licenses = licenses,
+            hasSourceUrl = hasSourceUrl,
+            types = types,
+            defaultType = defaultType,
+            hasPollFields = hasPollFields
+        )
+    }
+
+    /** 把纯文本回复转成 XenForo 富文本编辑器接受的 HTML 片段。 */
+    fun plainToHtml(text: String): String {
+        val escaped = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        return "<p>" + escaped.replace("\r\n", "\n").replace("\n", "<br>") + "</p>"
+    }
+
+    // ------------------------------------------------------------------ 私信会话
+
+    private fun replyFormOrNull(doc: Document, actionPart: String): ReplyForm? {
+        val form = doc.select("form[action*='$actionPart']").firstOrNull { f ->
+            f.selectFirst("textarea[name=message_html], textarea[name=message]") != null &&
+                f.selectFirst("input[name=_xfToken]") != null
+        } ?: return null
+        val action = abs(form.attr("action"), BASE) ?: return null
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+        if (token.isEmpty()) return null
+        val hidden = mutableMapOf<String, String>()
+        listOf("attachment_hash", "attachment_hash_combined").forEach { name ->
+            form.selectFirst("input[name=$name]")?.attr("value")
+                ?.takeIf { it.isNotBlank() }?.let { hidden[name] = it }
+        }
+        return ReplyForm(action = action, token = token, hidden = hidden)
+    }
+
+    fun parseConversation(html: String): ConversationData {
+        val doc = Jsoup.parse(html, BASE)
+        val articles = doc.select("article.message").filter { it.selectFirst(".message-body") != null }
+        val replyForm = replyFormOrNull(doc, "/direct-messages")
+        if (articles.isEmpty() && replyForm == null) {
+            throw ParseError("私信页面结构无法识别")
+        }
+        val me = doc.selectFirst(".p-navgroup-link--user")?.let { el ->
+            cleanText(el.selectFirst(".p-navgroup-linkText")?.text() ?: el.attr("title"))
+        }.orEmpty()
+        val titleEl = doc.selectFirst(".p-title-value")
+        val title = titleWithout(titleEl, BASE, ".label", ".label-append").ifEmpty { cleanText(doc.title()) }
+        val messages = articles.mapNotNull { item ->
+            val wrapper = item.selectFirst(".message-body .bbWrapper") ?: item.selectFirst(".message-body")
+                ?: return@mapNotNull null
+            val author = cleanText(item.attr("data-author").ifBlank {
+                item.selectFirst(".message-name .username")?.text().orEmpty()
+            })
+            val id = item.selectFirst("[id^=convMessage-]")?.id()?.removePrefix("convMessage-")
+                ?: item.selectFirst("[data-lb-id]")?.attr("data-lb-id")?.removePrefix("message-")
+                ?: ""
+            ConversationMessage(
+                id = id,
+                author = author,
+                avatar = abs(
+                    item.selectFirst(".message-cell--user .message-avatar img")?.attr("src")
+                        ?: item.selectFirst(".message-cell--user img.avatar")?.attr("src"),
+                    BASE
+                ),
+                userTitle = item.selectFirst(".userTitle")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                date = item.selectFirst(".message-attribution time")?.text()?.let { cleanText(it) },
+                bodyHtml = cleanBody(wrapper, BASE),
+                isMine = me.isNotEmpty() && author == me
+            )
+        }
+        val participants = doc.select("dl.pairs").firstOrNull {
+            cleanText(it.selectFirst("dt")?.text()) == "参与者"
+        }?.selectFirst("dd")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+        val text = doc.text()
+        val closed = doc.selectFirst(".blockStatus-message--locked") != null ||
+            text.contains("此私信已对新回复关闭") || text.contains("已对新回复关闭")
+        return ConversationData(
+            url = "",
+            title = title,
+            participants = participants,
+            messages = messages,
+            closed = closed,
+            replyForm = if (closed) null else replyForm
+        )
+    }
+
+    // ------------------------------------------------------------------ 会员资料
+
+    fun parseMember(html: String): MemberData {
+        val doc = Jsoup.parse(html, BASE)
+        val header = doc.selectFirst(".memberHeader") ?: throw ParseError("会员资料页结构无法识别")
+        val name = cleanText(
+            header.selectFirst(".memberHeader-name .username")?.text()
+                ?: header.selectFirst(".memberHeader-name")?.text().orEmpty()
+        )
+        val avatar = abs(header.selectFirst(".memberHeader-avatar img[src]")?.attr("src"), BASE)
+            ?: abs(header.selectFirst("img.avatar")?.attr("src"), BASE)
+        val banners = header.select(".memberHeader-banners .userBanner")
+            .map { cleanText(it.text()) }.filter { it.isNotEmpty() }.distinct()
+        val userTitle = header.selectFirst(".memberHeader-blurb .userTitle")?.text()
+            ?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+        val blurbEl = header.selectFirst(".memberHeader-blurb")
+        val blurb = blurbEl?.let {
+            cleanText(it.clone().apply { select(".userTitle").remove() }.text())
+        }?.replace(Regex("^[·\\s]+"), "")?.takeIf { it.isNotEmpty() }
+        fun info(label: String): String? = header.select(".memberHeader-blurb dl").firstOrNull {
+            cleanText(it.selectFirst("dt")?.text()).contains(label)
+        }?.selectFirst("dd")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+        val stats = header.select(".memberHeader-stats dl").mapNotNull { dl ->
+            val label = cleanText(dl.selectFirst("dt")?.text())
+            val value = cleanText(dl.selectFirst("dd")?.text())
+            if (label.isEmpty() || value.isEmpty()) null else MemberStat(
+                label = label,
+                value = value,
+                url = abs(dl.selectFirst("dd a[href]")?.attr("href"), BASE)
+            )
+        }
+        val tabs = doc.select(".block-tabHeader .tabs-tab[href]").mapNotNull { a ->
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val label = cleanText(a.text())
+            if (label.isEmpty()) null else MemberTab(label = label, url = href)
+        }
+        val messageUrl = abs(header.selectFirst(".memberHeader-buttons a[href*='/direct-messages/add']")?.attr("href"), BASE)
+        val canonical = abs(doc.selectFirst("link[rel=canonical]")?.attr("href"), BASE)
+            ?: abs(doc.selectFirst(".memberHeader-name a[href^='/members/']")?.attr("href"), BASE) ?: ""
+        return MemberData(
+            name = name,
+            avatar = avatar,
+            banners = banners,
+            userTitle = userTitle,
+            blurb = blurb,
+            registered = info("注册"),
+            online = info("在线"),
+            lastSeen = info("最后浏览"),
+            stats = stats,
+            tabs = tabs,
+            messageUrl = messageUrl,
+            url = canonical
+        )
+    }
+
+    const val BASE = "https://www.minebbs.com"
+}

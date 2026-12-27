@@ -1,0 +1,281 @@
+package net.cinmnya.minebbs.data
+
+data class CarouselItem(
+    val image: String,
+    val link: String
+)
+
+data class FeaturedItem(
+    val title: String,
+    val link: String,
+    val excerpt: String,
+    val author: String?,
+    val date: String?,
+    val replies: String?
+)
+
+data class HomeNode(
+    val id: String,
+    val title: String,
+    val url: String,
+    val description: String?,
+    val stats: String?,
+    val latestTitle: String?,
+    val latestUrl: String?,
+    val latestAuthor: String?,
+    val latestDate: String?,
+    val avatar: String?,
+    val isCategory: Boolean
+)
+
+data class HomeCategory(
+    val id: String,
+    val title: String,
+    val description: String?,
+    val nodes: List<HomeNode>
+)
+
+data class LatestThread(
+    val title: String,
+    val url: String,
+    val prefix: String?,
+    val author: String?,
+    val date: String?,
+    val replies: String?,
+    val forum: String?,
+    val avatar: String?
+)
+
+data class LatestResource(
+    val title: String,
+    val url: String,
+    val icon: String?,
+    val labels: List<String>,
+    val blurb: String?,
+    val author: String?,
+    val date: String?
+)
+
+data class HomeData(
+    val carousel: List<CarouselItem>,
+    val featured: List<FeaturedItem>,
+    val categories: List<HomeCategory>,
+    val latestThreads: List<LatestThread>,
+    val latestResources: List<LatestResource> = emptyList(),
+    val latestReplies: List<LatestThread> = emptyList()
+)
+
+data class ThreadSummary(
+    val title: String,
+    val url: String,
+    val prefix: String?,
+    val author: String?,
+    val date: String?,
+    val replies: String?,
+    val views: String?,
+    val sticky: Boolean,
+    val avatar: String?
+)
+
+data class ForumData(
+    val title: String,
+    val description: String?,
+    val threads: List<ThreadSummary>,
+    val nextPageUrl: String?
+)
+
+data class Post(
+    val id: String,
+    val author: String,
+    val avatar: String?,
+    val userTitle: String?,
+    val date: String?,
+    val floor: String?,
+    val bodyHtml: String,
+    val reactions: String?,
+    val isStarter: Boolean
+)
+
+data class ThreadData(
+    val id: String,
+    val title: String,
+    val prefix: String?,
+    val author: String?,
+    val date: String?,
+    val posts: List<Post>,
+    val nextPageUrl: String?
+)
+
+data class ResourceSummary(
+    val title: String,
+    val url: String,
+    val icon: String?,
+    val labels: List<String>,
+    val price: String?,
+    val version: String?,
+    val author: String?,
+    val category: String?,
+    val blurb: String?,
+    val rating: String?,
+    val ratingCount: String?,
+    val downloads: String?,
+    val updated: String?
+)
+
+data class ResourceListData(
+    val items: List<ResourceSummary>,
+    val nextPageUrl: String?
+)
+
+data class ResourceField(
+    val name: String,
+    val value: String
+)
+
+data class ResourceData(
+    val id: String,
+    val title: String,
+    val prefix: String?,
+    val version: String?,
+    val icon: String?,
+    val author: String?,
+    val created: String?,
+    val tags: List<String>,
+    val fields: List<ResourceField>,
+    val bodyHtml: String,
+    val downloadUrl: String?,
+    val downloadLabel: String?,
+    val discussUrl: String?
+)
+
+data class LoginForm(
+    val token: String,
+    val hasCaptcha: Boolean
+)
+
+data class AccountInfo(
+    val username: String?,
+    val avatar: String?,
+    val userId: String? = null,
+    val profileUrl: String? = null
+)
+
+data class AlertItem(
+    val title: String,
+    val url: String,
+    val who: String?,
+    val date: String?,
+    val snippet: String?,
+    val avatar: String? = null,
+    val unread: Boolean = false,
+    val id: String = ""
+)
+
+data class ConversationItem(
+    val title: String,
+    val url: String,
+    val participants: String?,
+    val date: String?,
+    val unread: Boolean,
+    val avatar: String? = null,
+    val replies: Int? = null,
+    val id: String = ""
+)
+
+data class ConversationMessage(
+    val id: String,
+    val author: String,
+    val avatar: String?,
+    val userTitle: String?,
+    val date: String?,
+    val bodyHtml: String,
+    val isMine: Boolean
+)
+
+data class ConversationData(
+    val url: String,
+    val title: String,
+    val participants: String?,
+    val messages: List<ConversationMessage>,
+    val closed: Boolean,
+    val replyForm: ReplyForm?
+)
+
+data class MemberStat(
+    val label: String,
+    val value: String,
+    val url: String? = null
+)
+
+data class MemberTab(
+    val label: String,
+    val url: String
+)
+
+data class MemberData(
+    val name: String,
+    val avatar: String?,
+    val banners: List<String>,
+    val userTitle: String?,
+    val blurb: String?,
+    val registered: String?,
+    val online: String?,
+    val lastSeen: String?,
+    val stats: List<MemberStat>,
+    val tabs: List<MemberTab>,
+    val messageUrl: String?,
+    val url: String
+)
+
+data class SelectOption(
+    val value: String,
+    val label: String
+)
+
+data class SearchForm(
+    val action: String,
+    val token: String,
+    val searchType: String,
+    val order: String
+)
+
+data class SearchItem(
+    val title: String,
+    val url: String,
+    val snippet: String?,
+    val author: String?,
+    val date: String?,
+    val meta: String?
+)
+
+data class SearchOutcome(
+    val ok: Boolean,
+    val message: String?,
+    val items: List<SearchItem>,
+    val resultUrl: String?
+)
+
+data class FormResult(
+    val ok: Boolean,
+    val message: String?,
+    val nextUrl: String?,
+    val needWeb: Boolean = false
+)
+
+data class ReplyForm(
+    val action: String,
+    val token: String,
+    val hidden: Map<String, String>
+)
+
+data class PostThreadForm(
+    val action: String,
+    val token: String,
+    val hidden: Map<String, String>,
+    val prefixes: List<SelectOption>,
+    val licenses: List<SelectOption>,
+    val hasSourceUrl: Boolean,
+    val types: List<SelectOption> = emptyList(),
+    val defaultType: String = "discussion",
+    val hasPollFields: Boolean = false
+)
