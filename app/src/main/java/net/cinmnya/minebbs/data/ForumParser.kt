@@ -216,14 +216,52 @@ object ForumParser {
 
     fun parseForum(html: String): ForumData {
         val doc = Jsoup.parse(html, BASE)
-        if (doc.selectFirst(".structItem--thread") == null && doc.selectFirst(".p-title-value") == null) {
+        val threadItems = doc.select(".structItem--thread")
+        val nodeItems = doc.select(".p-body-pageContent .node, .nodeList .node, .block-body > .node")
+            .filter { it.selectFirst(".node-title a[href]") != null }
+            .distinctBy { it.selectFirst(".node-title a[href]")?.attr("href") }
+        val titleEl = doc.selectFirst(".p-title-value") ?: doc.selectFirst(".p-body-header .p-title")
+        if (threadItems.isEmpty() && nodeItems.isEmpty() && titleEl == null) {
             throw ParseError("版块页面结构无法识别")
         }
-        val title = titleWithout(doc.selectFirst(".p-title-value"), BASE, ".label", ".label-append", "a.button")
-            .ifEmpty { cleanText(doc.selectFirst(".p-title-value")?.text().orEmpty()) }
-        val description = doc.selectFirst(".p-description")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+        val title = (titleEl?.let { titleWithout(it, BASE, ".label", ".label-append", "a.button") }
+            ?.takeIf { it.isNotEmpty() }
+            ?: cleanText(titleEl?.text().orEmpty()).takeIf { it.isNotEmpty() }
+            ?: doc.title().substringBefore(" | ").trim())
+        val description = doc.selectFirst(".p-description")?.text()?.let { cleanText(it) }
+            ?.takeIf { it.isNotEmpty() }
 
-        val threads = doc.select(".structItem--thread").mapNotNull { item ->
+        val nodes = nodeItems.mapIndexedNotNull { idx, node ->
+            val titleA = node.selectFirst(".node-title a[href]") ?: return@mapIndexedNotNull null
+            val nodeTitle = cleanText(titleA.text())
+            if (nodeTitle.isEmpty()) return@mapIndexedNotNull null
+            val extra = node.selectFirst(".node-extra")
+            val stats = node.selectFirst(".node-stats")?.let { st ->
+                st.select("dl").joinToString(" · ") { dl -> cleanText(dl.text()) }.ifEmpty { null }
+            }
+            val extraTitleEl = extra?.selectFirst(".node-extra-title")
+            HomeNode(
+                id = "forum-node-$idx-" + nodeTitle + "-" + titleA.attr("href"),
+                title = nodeTitle,
+                url = abs(titleA.attr("href"), BASE).orEmpty(),
+                description = node.selectFirst(".node-description")?.text()?.let { cleanText(it) }
+                    ?.takeIf { it.isNotEmpty() },
+                stats = stats,
+                latestTitle = extraTitleEl?.let {
+                    cleanText(it.clone().apply { select(".label, .label-append").remove() }.text())
+                }?.takeIf { it.isNotEmpty() },
+                latestUrl = abs(extraTitleEl?.attr("href"), BASE),
+                latestAuthor = extra?.selectFirst(".username")?.text()?.let { cleanText(it) },
+                latestDate = extra?.selectFirst("time")?.text()?.let { cleanText(it) },
+                avatar = abs(
+                    extra?.selectFirst("img")?.attr("src"),
+                    BASE
+                ) ?: abs(node.selectFirst(".node-icon img")?.attr("src"), BASE),
+                isCategory = node.hasClass("node--category")
+            )
+        }
+
+        val threads = threadItems.mapNotNull { item ->
             val titleWrap = item.selectFirst(".structItem-title") ?: return@mapNotNull null
             val link = titleWrap.select("a").lastOrNull { !it.hasClass("labelLink") } ?: return@mapNotNull null
             val prefix = titleWrap.selectFirst(".label")?.text()?.let { cleanText(it) }
@@ -251,7 +289,9 @@ object ForumParser {
             title = title,
             description = description,
             threads = threads,
-            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) },
+            nodes = nodes,
+            isCategory = threads.isEmpty() && nodes.isNotEmpty()
         )
     }
 
@@ -415,7 +455,46 @@ object ForumParser {
         val captchaSelector = ".captcha, [data-xf-init*=captcha], .g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*=captcha], iframe[src*=turnstile]"
         val hasCaptcha = scope.selectFirst(captchaSelector) != null ||
             doc.selectFirst("iframe[src*=captcha], iframe[src*=turnstile], .cf-turnstile") != null
-        return LoginForm(token = token, hasCaptcha = hasCaptcha)
+
+        val page = doc.selectFirst(".p-body-pageContent") ?: doc
+        val providerNames = listOf("通行密钥", "GitHub", "Microsoft", "Gitee", "微博", "BiliBili", "Modrinth")
+        val providers = page.select("a[href]").mapNotNull { a ->
+            val label = cleanText(a.text()).replace(" ", "")
+            val matched = providerNames.firstOrNull { name ->
+                label.equals(name.replace(" ", ""), ignoreCase = true) ||
+                    (name.equals("GitHub", true) && label.contains("github", true)) ||
+                    (name.equals("Microsoft", true) && label.contains("microsoft", true)) ||
+                    (name.equals("Modrinth", true) && label.contains("modrinth", true)) ||
+                    (name.equals("BiliBili", true) && label.contains("bilibili", true)) ||
+                    (name.equals("Gitee", true) && label.contains("gitee", true))
+            } ?: return@mapNotNull null
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            if (href.startsWith("javascript:", ignoreCase = true)) return@mapNotNull null
+            LoginLink(label = matched, url = href)
+        }.distinctBy { it.label + "|" + it.url }
+
+        val registerUrl = page.select("a[href]").firstOrNull { a ->
+            val href = a.attr("href")
+            val text = cleanText(a.text())
+            href.contains("/register") || (text.contains("注册") && (href.contains("register") || href.contains("login")))
+        }?.let { abs(it.attr("href"), BASE) }
+
+        val resetLinks = page.select("a[href]").mapNotNull { a ->
+            val text = cleanText(a.text())
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val isReset = text.contains("重置密码") || href.contains("lost-password") ||
+                href.contains("password-reset") || href.contains("forgot")
+            if (!isReset) return@mapNotNull null
+            LoginLink(label = text.ifEmpty { "找回密码" }.take(12), url = href)
+        }.distinctBy { it.url }
+
+        return LoginForm(
+            token = token,
+            hasCaptcha = hasCaptcha,
+            providers = providers,
+            registerUrl = registerUrl,
+            resetLinks = resetLinks
+        )
     }
 
     /** 从登录失败页面里取站点返回的错误提示。 */
@@ -851,6 +930,218 @@ object ForumParser {
             tabs = tabs,
             messageUrl = messageUrl,
             url = canonical
+        )
+    }
+
+    // ------------------------------------------------------------------ 通用子页面（会员近期信息 / 资源 / 勋章 / 背包等）
+
+    fun parseSimplePage(html: String, fallbackTitle: String = "页面"): SimplePage {
+        val doc = Jsoup.parse(html, BASE)
+        val content = doc.selectFirst(".p-body-pageContent") ?: doc.body()
+        val title = cleanText(
+            doc.selectFirst(".p-title-value")?.text()
+                ?: doc.selectFirst(".p-body-header .p-title")?.text()
+                ?: doc.title().substringBefore(" | ").trim()
+        ).ifEmpty { fallbackTitle }
+
+        val items = mutableListOf<SimpleItem>()
+        val seen = mutableSetOf<String>()
+        fun add(item: SimpleItem) {
+            val key = (item.url ?: "") + "|" + item.title
+            if (item.title.isBlank() || !seen.add(key)) return
+            items.add(item)
+        }
+
+        content.select(".contentRow").forEach { row ->
+            val link = row.selectFirst(".contentRow-title a[href]")
+                ?: row.selectFirst("a[href]") ?: return@forEach
+            val url = abs(link.attr("href"), BASE) ?: return@forEach
+            val rowTitle = cleanText(link.clone().apply { select(".label").remove() }.text())
+            val minor = row.selectFirst(".contentRow-minor")
+            val snippet = row.selectFirst(".contentRow-snippet")?.text()?.let { cleanText(it) }
+                ?.take(160)?.takeIf { it.isNotEmpty() }
+            val meta = minor?.let { m ->
+                cleanText(m.clone().apply { select(".username, time").remove() }.text())
+                    .takeIf { it.isNotEmpty() }
+            }
+            val author = minor?.selectFirst(".username")?.text()?.let { cleanText(it) }
+            val date = minor?.selectFirst("time")?.text()?.let { cleanText(it) }
+            add(
+                SimpleItem(
+                    title = rowTitle.ifEmpty { cleanText(link.text()) },
+                    url = url,
+                    subtitle = listOfNotNull(author, date).joinToString(" · ").takeIf { it.isNotEmpty() },
+                    snippet = snippet ?: meta,
+                    meta = meta,
+                    icon = abs(row.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                    badge = row.selectFirst(".contentRow-title .label")?.text()?.let { cleanText(it) }
+                )
+            )
+        }
+
+        content.select(".block-row").forEach { row ->
+            val link = row.selectFirst(".contentRow-title a[href]")
+                ?: row.selectFirst(".block-rowTitle a[href]")
+                ?: row.selectFirst("h3 a[href]")
+                ?: row.selectFirst("a[href]") ?: return@forEach
+            val url = abs(link.attr("href"), BASE) ?: return@forEach
+            val rowTitle = cleanText(link.clone().apply { select(".label").remove() }.text())
+            val minor = row.select(".contentRow-minor, time, .u-muted").map { cleanText(it.text()) }
+                .filter { it.isNotEmpty() }
+            val snippet = row.selectFirst(".contentRow-snippet, .block-rowText, .contentRow-lesser")
+                ?.text()?.let { cleanText(it) }?.take(160)?.takeIf { it.isNotEmpty() }
+            add(
+                SimpleItem(
+                    title = rowTitle.ifEmpty { cleanText(link.text()) },
+                    url = url,
+                    subtitle = minor.joinToString(" · ").takeIf { it.isNotEmpty() },
+                    snippet = snippet,
+                    icon = abs(row.selectFirst("img")?.attr("src"), BASE),
+                    badge = row.selectFirst(".label")?.text()?.let { cleanText(it) }
+                )
+            )
+        }
+
+        content.select(".structItem").forEach { item ->
+            val link = item.selectFirst(".structItem-title a[href]") ?: return@forEach
+            val url = abs(link.attr("href"), BASE) ?: return@forEach
+            val minor = item.selectFirst(".structItem-minor")
+            add(
+                SimpleItem(
+                    title = cleanText(link.clone().apply { select(".label").remove() }.text()),
+                    url = url,
+                    subtitle = minor?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() },
+                    snippet = item.selectFirst(".structItem-resourceTagLine, .structItem-snippet")
+                        ?.text()?.let { cleanText(it) }?.take(160)?.takeIf { it.isNotEmpty() },
+                    meta = minor?.selectFirst("time")?.text()?.let { cleanText(it) },
+                    icon = abs(item.selectFirst(".structItem-cell--icon img")?.attr("src"), BASE),
+                    badge = item.selectFirst(".label")?.text()?.let { cleanText(it) }
+                )
+            )
+        }
+
+        val pairs = mutableListOf<Pair<String, String>>()
+        content.select("dl").forEach { dl ->
+            dl.select("dt").forEach { dt ->
+                val label = cleanText(dt.text())
+                val dd = dt.nextElementSibling()
+                if (label.isEmpty() || label.length > 24 || dd == null || dd.tagName() != "dd") return@forEach
+                val value = cleanText(dd.clone().apply { select(".formRow-explain, .button").remove() }.text())
+                if (value.isNotEmpty() && value.length <= 300) {
+                    val pair = label to value
+                    if (pair !in pairs) pairs.add(pair)
+                }
+            }
+        }
+
+        val paragraphs = mutableListOf<String>()
+        content.select("p, blockquote, .memberAbout, .bbWrapper").forEach { el ->
+            val text = cleanText(el.text())
+            if (text.length in 2..600 && text !in paragraphs) paragraphs.add(text)
+        }
+
+        // 兜底：一些插件页面结构比较特殊，至少把正文里的链接整理成列表
+        if (items.isEmpty()) {
+            content.select("a[href]").forEach { a ->
+                val url = abs(a.attr("href"), BASE) ?: return@forEach
+                if (url == BASE || url.startsWith("$BASE/account")) return@forEach
+                val text = cleanText(a.clone().apply { select("img, i, svg").remove() }.text())
+                if (text.length !in 2..60) return@forEach
+                if (url.contains("/search") || url.contains("/login") || url.contains("/logout")) return@forEach
+                val nice = url.contains("/threads/") || url.contains("/resources/") ||
+                    url.contains("/members/") || url.contains("/award") ||
+                    url.contains("/tool-shop") || url.contains("/posts/")
+                if (nice) add(SimpleItem(title = text, url = url))
+            }
+        }
+
+        return SimplePage(
+            title = title,
+            items = items,
+            pairs = pairs.take(40),
+            paragraphs = paragraphs.take(60)
+        )
+    }
+
+    // ------------------------------------------------------------------ 账户详情
+
+    fun parseAccountDetails(html: String): AccountDetails {
+        val doc = Jsoup.parse(html, BASE)
+        val form = doc.selectFirst("form[action*='/account/account-details']")
+            ?: throw ParseError("账户详情页面结构无法识别")
+        val action = abs(form.attr("action"), BASE) ?: "$BASE/account/account-details"
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+
+        fun row(label: String): Element? = form.select("dl.formRow").firstOrNull { dl ->
+            cleanText(dl.selectFirst("label.formRow-label")?.text()) == label
+        }
+        fun ddText(label: String): String? {
+            val dd = row(label)?.selectFirst("dd") ?: return null
+            val clone = dd.clone()
+            clone.select("a, .button, .formRow-explain, .inputChoices, img, script").remove()
+            return cleanText(clone.text()).takeIf { it.isNotEmpty() }
+        }
+        fun input(name: String): Element? =
+            form.select("input[name], textarea[name]").firstOrNull { it.attr("name") == name }
+
+        val username = ddText("用户名") ?: ""
+        val usernameNote = row("用户名")?.selectFirst(".formRow-explain")?.text()
+            ?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+        val phone = ddText("手机号码")
+        val phoneChangeUrl = row("手机号码")?.selectFirst("a[href]")?.attr("href")
+            ?.let { abs(it, BASE) }
+        val email = ddText("邮箱")
+        val emailChangeUrl = row("邮箱")?.selectFirst("a[href]")?.attr("href")
+            ?.let { abs(it, BASE) }
+        val avatar = abs(row("头像")?.selectFirst("img[src]")?.attr("src"), BASE)
+            ?: abs(form.selectFirst("img[src*='/data/avatars/']")?.attr("src"), BASE)
+        val avatarChangeUrl = row("头像")?.selectFirst("a[href]")?.attr("href")?.let { abs(it, BASE) }
+            ?: form.selectFirst("a[href*='/account/avatar']")?.attr("href")?.let { abs(it, BASE) }
+            ?: "$BASE/account/avatar"
+        val birthday = ddText("出生日期")
+        val birthdayNote = row("出生日期")?.selectFirst(".formRow-explain")?.text()
+            ?.let { cleanText(it) }?.takeIf { it.isNotEmpty() }
+
+        fun checked(name: String): Boolean = input(name)?.hasAttr("checked") == true
+
+        val customFields = form.select("input[name^=custom_fields]").mapNotNull { el ->
+            val inputName = el.attr("name")
+            var parent: Element? = el.parent()
+            while (parent != null && !(parent.tagName() == "dl" && parent.hasClass("formRow"))) {
+                parent = parent.parent()
+            }
+            val label = parent?.let { dl ->
+                cleanText(dl.selectFirst("label.formRow-label")?.text())
+            } ?: cleanText(el.attr("placeholder"))
+            AccountField(
+                name = inputName,
+                label = label.ifEmpty { inputName.removePrefix("custom_fields[").removeSuffix("]") },
+                value = el.attr("value"),
+                isUrl = el.attr("type").equals("url", ignoreCase = true)
+            )
+        }
+
+        return AccountDetails(
+            action = action,
+            token = token,
+            username = username,
+            usernameNote = usernameNote,
+            phone = phone,
+            phoneChangeUrl = phoneChangeUrl,
+            email = email,
+            emailChangeUrl = emailChangeUrl,
+            avatar = avatar,
+            avatarChangeUrl = avatarChangeUrl,
+            birthday = birthday,
+            birthdayNote = birthdayNote,
+            receiveNews = checked("option[receive_admin_email]"),
+            activitySummary = checked("enable_activity_summary_email"),
+            showBirthday = checked("option[show_dob_date]"),
+            showBirthYear = checked("option[show_dob_year]"),
+            location = input("profile[location]")?.attr("value").orEmpty(),
+            website = input("profile[website]")?.attr("value").orEmpty(),
+            about = input("about")?.text()?.let { cleanText(it) }.orEmpty(),
+            customFields = customFields
         )
     }
 

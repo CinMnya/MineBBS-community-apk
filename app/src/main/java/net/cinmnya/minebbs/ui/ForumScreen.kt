@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
+import net.cinmnya.minebbs.data.HomeNode
 import net.cinmnya.minebbs.data.ThreadSummary
 
 @Composable
@@ -53,6 +54,8 @@ fun ForumScreen(
     onComposeThread: (String) -> Unit
 ) {
     var threads by remember { mutableStateOf<List<ThreadSummary>>(emptyList()) }
+    var nodes by remember { mutableStateOf<List<HomeNode>>(emptyList()) }
+    var isCategory by remember { mutableStateOf(false) }
     var nextUrl by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("版块") }
     var description by remember { mutableStateOf<String?>(null) }
@@ -67,12 +70,16 @@ fun ForumScreen(
         loading = true
         error = null
         threads = emptyList()
+        nodes = emptyList()
+        isCategory = false
         nextUrl = null
         try {
             val d = DataRepo.forum(url)
             title = d.title.ifEmpty { "版块" }
             description = d.description
             threads = d.threads
+            nodes = d.nodes
+            isCategory = d.isCategory
             nextUrl = d.nextPageUrl
         } catch (e: ChallengeRequired) {
             AuthGate.open(e.url)
@@ -107,7 +114,9 @@ fun ForumScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         TopBar(title = title, onBack = onBack, actions = {
-            TextButton(onClick = { onComposeThread(title) }) { Text("发帖") }
+            if (!isCategory) {
+                TextButton(onClick = { onComposeThread(title) }) { Text("发帖") }
+            }
             RefreshAction { reloadTick++ }
         })
         when {
@@ -146,12 +155,26 @@ fun ForumScreen(
                         )
                     }
                 }
+                if (nodes.isNotEmpty()) {
+                    item(key = "nodes") {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                        ) {
+                            nodes.forEachIndexed { i, node ->
+                                if (i > 0) RowDivider()
+                                NodeRow(node, onOpenUrl)
+                            }
+                        }
+                    }
+                }
                 itemsIndexed(threads, key = { i, t -> "$i|${t.url}|${t.title}" }) { _, t ->
                     ThreadRow(t, onOpenUrl)
                 }
                 item(key = "more") {
-                    if (nextUrl != null) {
-                        Box(
+                    when {
+                        nextUrl != null -> Box(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 10.dp),
@@ -163,14 +186,22 @@ fun ForumScreen(
                                 TextButton(onClick = { loadMore() }) { Text("加载下一页") }
                             }
                         }
-                    } else {
-                        Text(
+                        threads.isNotEmpty() -> Text(
                             text = "没有更多了",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 14.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        nodes.isEmpty() -> Text(
+                            text = "这个版块暂时没有主题",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }

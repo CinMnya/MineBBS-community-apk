@@ -339,12 +339,6 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: (
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "MineBBS 社区 · 非官方客户端",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -352,11 +346,7 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: (
                             EntryRow("我的资料", "查看个人主页与发帖记录") { onOpenUrl(profileUrl) }
                             RowDivider()
                         }
-                        EntryRow("消息中心", "通知与私信") { onOpenUrl("${MineBbs.BASE}/direct-messages/") }
-                        RowDivider()
-                        EntryRow("通知") { onOpenUrl("${MineBbs.BASE}/account/alerts") }
-                        RowDivider()
-                        EntryRow("账户设置", "头像、邮箱、密码与隐私选项") { onOpenUrl("${MineBbs.BASE}/account/") }
+                        EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
                         RowDivider()
                         EntryRow("退出登录") { confirmLogout = true }
                         Spacer(Modifier.height(20.dp))

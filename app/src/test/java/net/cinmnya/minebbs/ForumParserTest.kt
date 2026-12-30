@@ -408,4 +408,128 @@ class ForumParserTest {
         assertTrue(page.contains("1 条消息"))
         assertTrue(page.contains("hi &lt;b&gt;"))
     }
+
+
+    @Test
+    fun parseAccountDetailsRealSample() {
+        val d = ForumParser.parseAccountDetails(readSample("10-account.html"))
+        assertEquals("https://www.minebbs.com/account/account-details", d.action)
+        assertTrue(d.token.isNotEmpty())
+        assertEquals("testuser", d.username)
+        assertNotNull(d.usernameNote)
+        assertEquals("13800000000", d.phone)
+        assertEquals("https://www.minebbs.com/account/sms-verification", d.phoneChangeUrl)
+        assertEquals("user@example.com", d.email)
+        assertEquals("https://www.minebbs.com/account/email", d.emailChangeUrl)
+        assertEquals("2000/01/01", d.birthday)
+        assertTrue(d.receiveNews)
+        assertTrue(d.activitySummary)
+        assertTrue(d.showBirthday)
+        assertFalse(d.showBirthYear)
+        assertEquals("测试城市", d.location)
+        assertEquals("https://www.minebbs.com/account/avatar", d.avatarChangeUrl)
+        val github = d.customFields.first { it.label.contains("Github") }
+        assertEquals("custom_fields[github]", github.name)
+        assertEquals("https://github.com/TestUser", github.value)
+        assertTrue(github.isUrl)
+        assertEquals(4, d.customFields.size)
+    }
+
+    @Test
+    fun parseCategoryPageAsForum() {
+        val html = """
+            <html data-template="forum_view"><body>
+            <div class="p-body-pageContent">
+              <div class="p-body-header">
+                <h1 class="p-title-value">Java游戏资源</h1>
+                <div class="p-description">欢迎来到Java版的奇妙世界！</div>
+              </div>
+              <div class="nodeList">
+                <div class="node">
+                  <div class="node-title"><a href="/forums/jemods.123/">模组</a></div>
+                  <div class="node-description">模组资源</div>
+                  <div class="node-stats"><dl><dt>主题</dt><dd>525</dd></dl></div>
+                  <div class="node-extra">
+                    <span class="node-extra-title">某个模组</span>
+                    <span class="username">作者A</span><time>今天 17:16</time>
+                    <img src="/data/avatars/s/1/1.jpg">
+                  </div>
+                </div>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+        val d = ForumParser.parseForum(html)
+        assertEquals("Java游戏资源", d.title)
+        assertEquals("欢迎来到Java版的奇妙世界！", d.description)
+        assertTrue(d.isCategory)
+        assertTrue(d.threads.isEmpty())
+        assertEquals(1, d.nodes.size)
+        assertEquals("模组", d.nodes[0].title)
+        assertEquals("https://www.minebbs.com/forums/jemods.123/", d.nodes[0].url)
+        assertEquals("某个模组", d.nodes[0].latestTitle)
+        assertEquals("作者A", d.nodes[0].latestAuthor)
+    }
+
+    @Test
+    fun parseLoginExtras() {
+        val html = """
+            <html data-template="login"><body>
+            <div class="p-body-pageContent">
+              <form action="/login/login/" method="post">
+                <input type="hidden" name="_xfToken" value="abc123">
+                <input name="login"><input name="password" type="password">
+              </form>
+              <a href="/lost-password/">邮箱重置密码</a>
+              <a href="/lost-password/?type=sms">短信重置密码</a>
+              <a href="/register/">没有账号？立即注册</a>
+              <a href="/login/github">GitHub</a>
+              <a href="/login/microsoft">Microsoft</a>
+              <a href="/login/bilibili">BiliBili</a>
+            </div></body></html>
+        """.trimIndent()
+        val f = ForumParser.parseLoginForm(html)
+        assertEquals("abc123", f.token)
+        assertEquals("https://www.minebbs.com/register/", f.registerUrl)
+        assertEquals(2, f.resetLinks.size)
+        assertTrue(f.resetLinks.any { it.label.contains("邮箱重置密码") })
+        assertEquals(listOf("GitHub", "Microsoft", "BiliBili"), f.providers.map { it.label })
+        assertEquals("https://www.minebbs.com/login/github", f.providers[0].url)
+    }
+
+    @Test
+    fun parseSimplePageContentRowsAndPairs() {
+        val html = """
+            <html data-template="member_recent_content"><body>
+            <h1 class="p-title-value">testuser 的近期信息</h1>
+            <div class="p-body-pageContent">
+              <div class="block-row">
+                <div class="contentRow">
+                  <div class="contentRow-figure"><img src="/data/avatars/s/1/1.jpg"></div>
+                  <div class="contentRow-main">
+                    <h3 class="contentRow-title"><a href="/threads/123/">一个主题</a></h3>
+                    <div class="contentRow-snippet">回复内容片段</div>
+                    <div class="contentRow-minor"><a class="username" href="/members/x.1/">小明</a> · <time>昨天</time></div>
+                  </div>
+                </div>
+              </div>
+              <dl><dt>所在地</dt><dd>测试城市</dd></dl>
+            </div></body></html>
+        """.trimIndent()
+        val p = ForumParser.parseSimplePage(html)
+        assertEquals("testuser 的近期信息", p.title)
+        assertFalse(p.isEmpty)
+        assertEquals(1, p.items.size)
+        assertEquals("一个主题", p.items[0].title)
+        assertEquals("https://www.minebbs.com/threads/123/", p.items[0].url)
+        assertEquals("回复内容片段", p.items[0].snippet)
+        assertEquals("小明 · 昨天", p.items[0].subtitle)
+        assertTrue(p.pairs.any { it.first == "所在地" && it.second == "测试城市" })
+    }
+
+    @Test
+    fun parseSimplePageResourcesAuthorStyle() {
+        val p = ForumParser.parseSimplePage(readSample("01-resources-resources.html"))
+        assertTrue(p.items.isNotEmpty())
+        assertTrue(p.items.any { it.url?.contains("/resources/") == true })
+    }
 }

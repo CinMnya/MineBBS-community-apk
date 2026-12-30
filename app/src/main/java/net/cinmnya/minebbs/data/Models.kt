@@ -81,7 +81,9 @@ data class ForumData(
     val title: String,
     val description: String?,
     val threads: List<ThreadSummary>,
-    val nextPageUrl: String?
+    val nextPageUrl: String?,
+    val nodes: List<HomeNode> = emptyList(),
+    val isCategory: Boolean = false
 )
 
 data class Post(
@@ -148,9 +150,17 @@ data class ResourceData(
     val discussUrl: String?
 )
 
+data class LoginLink(
+    val label: String,
+    val url: String
+)
+
 data class LoginForm(
     val token: String,
-    val hasCaptcha: Boolean
+    val hasCaptcha: Boolean,
+    val providers: List<LoginLink> = emptyList(),
+    val registerUrl: String? = null,
+    val resetLinks: List<LoginLink> = emptyList()
 )
 
 data class AccountInfo(
@@ -278,4 +288,55 @@ data class PostThreadForm(
     val types: List<SelectOption> = emptyList(),
     val defaultType: String = "discussion",
     val hasPollFields: Boolean = false
+)
+
+/** 通用原生页面的列表项，用于会员的近期信息、资源、勋章、背包等子页面。 */
+data class SimpleItem(
+    val title: String,
+    val url: String? = null,
+    val subtitle: String? = null,
+    val snippet: String? = null,
+    val meta: String? = null,
+    val icon: String? = null,
+    val badge: String? = null
+)
+
+data class SimplePage(
+    val title: String,
+    val items: List<SimpleItem> = emptyList(),
+    val pairs: List<Pair<String, String>> = emptyList(),
+    val paragraphs: List<String> = emptyList()
+) {
+    val isEmpty: Boolean get() = items.isEmpty() && pairs.isEmpty() && paragraphs.isEmpty()
+}
+
+/** 账户详情里的自定义资料字段（BiliBili、Xbox、GitHub、QQ 等）。 */
+data class AccountField(
+    val name: String,
+    val label: String,
+    val value: String,
+    val isUrl: Boolean
+)
+
+data class AccountDetails(
+    val action: String,
+    val token: String,
+    val username: String,
+    val usernameNote: String?,
+    val phone: String?,
+    val phoneChangeUrl: String?,
+    val email: String?,
+    val emailChangeUrl: String?,
+    val avatar: String?,
+    val avatarChangeUrl: String?,
+    val birthday: String?,
+    val birthdayNote: String?,
+    val receiveNews: Boolean,
+    val activitySummary: Boolean,
+    val showBirthday: Boolean,
+    val showBirthYear: Boolean,
+    val location: String,
+    val website: String,
+    val about: String,
+    val customFields: List<AccountField>
 )

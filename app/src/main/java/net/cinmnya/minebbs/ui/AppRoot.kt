@@ -36,7 +36,7 @@ sealed interface Route {
     data class Forum(val url: String) : Route
     data class Thread(val url: String) : Route
     data class Resource(val url: String) : Route
-    data class Web(val url: String, val title: String, val refreshOnExit: Boolean = false) : Route
+    data class Web(val url: String, val title: String, val refreshOnExit: Boolean = false, val closeOnLogin: Boolean = false) : Route
     data object Login : Route
     data object Search : Route
     data class Reply(val threadUrl: String, val threadId: String) : Route
@@ -44,6 +44,8 @@ sealed interface Route {
     data class Conversation(val url: String) : Route
     data class ConversationReply(val url: String) : Route
     data class Member(val url: String) : Route
+    data class SimplePage(val url: String, val title: String) : Route
+    data object AccountDetails : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -73,6 +75,10 @@ fun AppRoot() {
             stack.add(Route.Login)
             return
         }
+        if (Regex("""^/account/account-details/?$""").matches(rest)) {
+            stack.add(Route.AccountDetails)
+            return
+        }
         val dm = Regex("""^/(?:direct-messages|conversations)/([^/?#]+)""").find(rest)
         if (dm != null) {
             val slug = dm.groupValues[1]
@@ -83,6 +89,16 @@ fun AppRoot() {
         }
         if (Regex("""^/members/[^/?#]+/?$""").matches(rest)) {
             stack.add(Route.Member(clean.trimEnd('/') + "/"))
+            return
+        }
+        if (Regex("""^/members/[^/?#]+/(recent-content|about)/?$""").matches(rest) ||
+            rest.startsWith("/award/") || rest.startsWith("/tool-shop/")
+        ) {
+            stack.add(Route.SimplePage(clean, "会员资料"))
+            return
+        }
+        if (rest.startsWith("/resources/authors/")) {
+            stack.add(Route.SimplePage(clean, "资源"))
             return
         }
         val thread = Regex("""^/threads/([^/?#]+)""").find(rest)
@@ -98,6 +114,11 @@ fun AppRoot() {
         val forum = Regex("""^/forums/([^/?#]+)""").find(rest)
         if (forum != null) {
             stack.add(Route.Forum("${MineBbs.BASE}/forums/${forum.groupValues[1]}/"))
+            return
+        }
+        val category = Regex("""^/categories/([^/?#]+)""").find(rest)
+        if (category != null) {
+            stack.add(Route.Forum("${MineBbs.BASE}/categories/${category.groupValues[1]}/"))
             return
         }
         if (Regex("""^/posts/\d+""").containsMatchIn(rest)) {
@@ -176,6 +197,18 @@ fun AppRoot() {
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { stack.add(Route.Web(route.url, "会员资料")) }
                 )
+                is Route.SimplePage -> SimplePageScreen(
+                    url = route.url,
+                    fallbackTitle = route.title,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { stack.add(Route.Web(route.url, route.title)) }
+                )
+                is Route.AccountDetails -> AccountDetailsScreen(
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { stack.add(Route.Web("${MineBbs.BASE}/account/", "账户设置")) }
+                )
                 is Route.Resource -> ResourceScreen(
                     url = route.url,
                     onBack = pop,
@@ -185,7 +218,7 @@ fun AppRoot() {
                 is Route.Web -> WebScreen(
                     url = route.url,
                     title = route.title,
-                    closeOnLogin = route.url.contains("/login") || route.url.contains("/register"),
+                    closeOnLogin = route.closeOnLogin || route.url.contains("/login") || route.url.contains("/register"),
                     onLoggedIn = {
                         while (stack.isNotEmpty() && (stack.last() is Route.Web || stack.last() is Route.Login)) {
                             stack.removeAt(stack.lastIndex)
@@ -203,7 +236,11 @@ fun AppRoot() {
                         pop()
                         refreshAll()
                     },
-                    onOpenWeb = { stack.add(Route.Web(MineBbs.LOGIN, "登录", refreshOnExit = false)) }
+                    onOpenWeb = { url, title ->
+                        val close = url.contains("/login") || url.contains("/register") ||
+                            url.contains("oauth", ignoreCase = true) || url.contains("/connected-accounts")
+                        stack.add(Route.Web(url, title, refreshOnExit = false, closeOnLogin = close))
+                    }
                 )
                 is Route.Search -> SearchScreen(
                     onBack = pop,

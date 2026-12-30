@@ -256,7 +256,7 @@ private fun CategoryCard(cat: HomeCategory, onOpenUrl: (String) -> Unit) {
 }
 
 @Composable
-private fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
+fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

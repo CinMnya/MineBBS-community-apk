@@ -398,6 +398,18 @@ object MineBbs {
         return SearchOutcome(true, null, items, resultUrl)
     }
 
+    /** 保存账户详情。 */
+    fun saveAccountDetails(details: AccountDetails, fields: List<Pair<String, String>>): FormResult {
+        val all = mutableListOf("_xfToken" to details.token)
+        all.addAll(fields)
+        val res = submitForm(details.action, all, "$BASE/account/account-details")
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.code >= 400) return FormResult(false, "保存失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(true, "账户详情已保存", null)
+    }
+
     /** 同步 GET 一个论坛页面；Cookie 与 WebView 共享。Swift/锁屏线程外调用。 */
     fun get(url: String): String {
         val full = normalizeUrl(url)
@@ -489,6 +501,22 @@ object DataRepo {
     suspend fun conversation(url: String): ConversationData = withContext(Dispatchers.IO) {
         val html = MineBbs.get(url)
         ForumParser.parseConversation(html).copy(url = url)
+    }
+
+    suspend fun simplePage(url: String, fallbackTitle: String = "页面"): SimplePage =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseSimplePage(MineBbs.get(url), fallbackTitle)
+        }
+
+    suspend fun accountDetails(): AccountDetails = withContext(Dispatchers.IO) {
+        ForumParser.parseAccountDetails(MineBbs.get("${MineBbs.BASE}/account/account-details"))
+    }
+
+    suspend fun saveAccountDetails(
+        details: AccountDetails,
+        fields: List<Pair<String, String>>
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.saveAccountDetails(details, fields)
     }
 
     suspend fun member(url: String): MemberData = withContext(Dispatchers.IO) {
