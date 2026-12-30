@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.MineBbs
 
 /**
@@ -90,7 +91,7 @@ fun ChallengeScreen(onPassed: () -> Unit) {
                                 poll(view)
                             }
                         }
-                        loadUrl("${MineBbs.BASE}/")
+                        loadUrl(AuthGate.challengeUrl.value ?: "${MineBbs.BASE}/")
                     }
                 },
                 onRelease = { it.destroy() }
@@ -175,6 +176,13 @@ fun WebScreen(
                                     pageTitle = t
                                 }
                                 view.evaluateJavascript(HIDE_CHROME_JS, null)
+                                // 网页登录时默认勾选「保持登录状态」，避免第二天会话失效
+                                if (u.orEmpty().contains("/login")) {
+                                    view.evaluateJavascript(
+                                        "(function(){var c=document.querySelector('input[name=\"remember\"]');if(c&&!c.checked){c.click();}})()",
+                                        null
+                                    )
+                                }
                                 if (closeOnLogin && !loginHandled && MineBbs.isLoggedIn()) {
                                     val current = view.url.orEmpty()
                                     if (!current.contains("/login") && !current.contains("/register")) {

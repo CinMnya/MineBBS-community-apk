@@ -12,8 +12,14 @@ import java.util.concurrent.TimeUnit
 /** 原始请求结果，样本采集和调试用。 */
 data class RawPage(val code: Int, val body: String, val url: String)
 
-/** 被 SafeLine 拦在验证页（468）或拿到的不是论坛页面。 */
-class ChallengeRequired : IOException("需要完成安全验证")
+/** 被 SafeLine 拦在验证页（468）或拿到的不是论坛页面。url 是原本要访问的地址，验证页通过后用它重试。 */
+class ChallengeRequired(val url: String? = null) : IOException("需要完成安全验证")
+
+/** 游客访问需要登录的页面。 */
+class LoginRequired : IOException("登录后才能查看这个页面")
+
+/** 本地还留着登录 Cookie，但服务端会话已经失效。 */
+class SessionExpired : IOException("登录已过期，请重新登录")
 
 class HttpError(val code: Int) : IOException("HTTP $code")
 
@@ -67,6 +73,31 @@ object MineBbs {
     fun hasCookie(): Boolean = !cookie().isNullOrEmpty()
 
     fun isLoggedIn(): Boolean = cookie()?.contains("xf_user=") == true
+
+    /** 只清掉登录相关的 Cookie，保留站点的安全验证 Cookie。 */
+    fun clearAuth() {
+        val cm = CookieManager.getInstance()
+        for (name in listOf("xf_user", "xf_session", "xf_csrf")) {
+            cm.setCookie(BASE, "$name=; Max-Age=0; Path=/")
+        }
+        cm.flush()
+        if (cookie()?.contains("xf_user=") == true) {
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+    }
+
+    /** 退出登录：尽量按站点正常流程注销服务端会话，无论成功与否都清掉本地登录态。 */
+    fun logout() {
+        runCatching {
+            val page = fetchRaw("$BASE/account/")
+            val link = Regex("""href="(/logout/\?[^"]+)"""").find(page.body)?.groupValues?.get(1)
+            if (!link.isNullOrBlank()) {
+                fetchRaw(BASE + link.replace("&amp;", "&"))
+            }
+        }
+        clearAuth()
+    }
 
 
     /**
@@ -215,7 +246,7 @@ object MineBbs {
                     }
                 }
             }
-            if (lastCode == 468) throw ChallengeRequired()
+            if (lastCode == 468) throw ChallengeRequired(action)
             if (next == null) break
             url = next
             isPost = false
@@ -248,8 +279,8 @@ object MineBbs {
         if (text.isBlank()) return FormResult(false, "回复内容不能为空", null)
         val pageUrl = "$BASE/threads/$threadId/reply"
         val page = fetchRaw(pageUrl)
-        if (page.code == 468) throw ChallengeRequired()
-        if (page.url.contains("/login")) return FormResult(false, "请先登录后再回复", null)
+        if (page.code == 468) throw ChallengeRequired(pageUrl)
+        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) return FormResult(false, "请先登录后再回复", null)
         if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
             return FormResult(false, "无法打开回复页面（HTTP ${page.code}）", null, needWeb = true)
         }
@@ -284,8 +315,8 @@ object MineBbs {
         if (text.isBlank()) return FormResult(false, "正文不能为空", null)
         val pageUrl = forumUrl.trimEnd('/') + "/post-thread"
         val page = fetchRaw(pageUrl)
-        if (page.code == 468) throw ChallengeRequired()
-        if (page.url.contains("/login")) return FormResult(false, "请先登录后再发帖", null)
+        if (page.code == 468) throw ChallengeRequired(pageUrl)
+        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) return FormResult(false, "请先登录后再发帖", null)
         if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
             return FormResult(false, "无法打开发帖页面（HTTP ${page.code}）", null, needWeb = true)
         }
@@ -343,8 +374,8 @@ object MineBbs {
         if (q.isEmpty()) return SearchOutcome(false, "请输入关键词", emptyList(), null)
         val formUrl = "$BASE/search/" + if (type.isBlank()) "" else "?type=$type"
         val page = fetchRaw(formUrl)
-        if (page.code == 468) throw ChallengeRequired()
-        if (page.url.contains("/login")) return SearchOutcome(false, "搜索需要登录，请先登录", emptyList(), null)
+        if (page.code == 468) throw ChallengeRequired(formUrl)
+        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) return SearchOutcome(false, "搜索需要登录，请先登录", emptyList(), null)
         if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
             return SearchOutcome(false, "无法打开搜索页面（HTTP ${page.code}）", emptyList(), null)
         }
@@ -377,8 +408,16 @@ object MineBbs {
         cookie()?.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
         client.newCall(builder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (resp.code == 468 || !ForumParser.isForumPage(body)) {
-                throw ChallengeRequired()
+            if (resp.code == 468) throw ChallengeRequired(full)
+            if (!ForumParser.isForumPage(body)) throw ChallengeRequired(full)
+            val askedLogin = full.contains("/login") || full.contains("/register") || full.contains("/lost-password")
+            // 站点把未登录或会话失效的请求送到登录页：区分「游客需要登录」和「登录已过期」
+            if (!askedLogin && body.contains("data-template=\"login\"")) {
+                if (isLoggedIn()) {
+                    clearAuth()
+                    throw SessionExpired()
+                }
+                throw LoginRequired()
             }
             if (resp.code >= 400) {
                 throw HttpError(resp.code)
@@ -431,6 +470,10 @@ object DataRepo {
             MineBbs.login(login, password, remember, token)
         }
 
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        MineBbs.logout()
+    }
+
     suspend fun account(): AccountInfo = withContext(Dispatchers.IO) {
         ForumParser.parseAccount(MineBbs.get("${MineBbs.BASE}/account/"))
     }
@@ -470,8 +513,8 @@ object DataRepo {
     suspend fun threadForm(forumUrl: String): PostThreadForm = withContext(Dispatchers.IO) {
         val pageUrl = forumUrl.trimEnd('/') + "/post-thread"
         val page = MineBbs.fetchRaw(pageUrl)
-        if (page.code == 468) throw ChallengeRequired()
-        if (page.url.contains("/login")) throw IOException("请先登录后再发帖")
+        if (page.code == 468) throw ChallengeRequired(pageUrl)
+        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) throw IOException("请先登录后再发帖")
         if (page.code >= 400 || !ForumParser.isForumPage(page.body)) throw HttpError(page.code)
         ForumParser.parsePostThreadForm(page.body)
     }
@@ -509,13 +552,27 @@ object DataRepo {
 object AuthGate {
     var visible = androidx.compose.runtime.mutableStateOf(false)
     var finished = androidx.compose.runtime.mutableIntStateOf(0)
+    var loginRequests = androidx.compose.runtime.mutableIntStateOf(0)
+    var challengeUrl = androidx.compose.runtime.mutableStateOf<String?>(null)
 
-    fun open() {
+    fun open(url: String? = null) {
+        if (!url.isNullOrBlank()) challengeUrl.value = url
         visible.value = true
     }
 
     fun complete() {
         visible.value = false
+        challengeUrl.value = null
+        DataRepo.clear()
+        finished.value += 1
+    }
+
+    fun requestLogin() {
+        loginRequests.value += 1
+    }
+
+    /** 会话失效时调用：清掉缓存并通知界面刷新登录态。 */
+    fun sessionExpired() {
         DataRepo.clear()
         finished.value += 1
     }

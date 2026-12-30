@@ -99,7 +99,7 @@ fun SearchScreen(
             if (r.ok) SearchState.Done(r)
             else SearchState.Failed(r.message ?: "搜索失败", r.resultUrl ?: "${MineBbs.BASE}/search/")
         } catch (e: ChallengeRequired) {
-            AuthGate.open()
+            AuthGate.open(e.url)
             SearchState.Failed("需要完成安全验证", "${MineBbs.BASE}/search/")
         } catch (e: HttpError) {
             SearchState.Failed("服务器返回 HTTP ${e.code}", "${MineBbs.BASE}/search/")

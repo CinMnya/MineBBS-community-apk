@@ -40,13 +40,19 @@ import androidx.compose.ui.unit.sp
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.HttpError
+import net.cinmnya.minebbs.data.LoginRequired
+import net.cinmnya.minebbs.data.SessionExpired
 
 // ---------------------------------------------------------------- 加载状态
 
 sealed interface LoadState<out T> {
     data object Loading : LoadState<Nothing>
     data class Ok<T>(val value: T) : LoadState<T>
-    data class Error(val message: String, val needChallenge: Boolean = false) : LoadState<Nothing>
+    data class Error(
+        val message: String,
+        val needChallenge: Boolean = false,
+        val needLogin: Boolean = false
+    ) : LoadState<Nothing>
 }
 
 @Composable
@@ -59,8 +65,13 @@ fun <T> rememberLoad(vararg keys: Any?, load: suspend () -> T): Pair<LoadState<T
         state = try {
             LoadState.Ok(load())
         } catch (e: ChallengeRequired) {
-            AuthGate.open()
-            LoadState.Error("需要完成安全验证", true)
+            AuthGate.open(e.url)
+            LoadState.Error("需要完成安全验证", needChallenge = true)
+        } catch (e: SessionExpired) {
+            AuthGate.sessionExpired()
+            LoadState.Error(e.message ?: "登录已过期，请重新登录", needLogin = true)
+        } catch (e: LoginRequired) {
+            LoadState.Error("登录后才能查看这个页面", needLogin = true)
         } catch (e: HttpError) {
             LoadState.Error("服务器返回 HTTP ${e.code}")
         } catch (e: Exception) {
@@ -91,6 +102,9 @@ fun <T> StateHost(
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onRetry) { Text("重试") }
+                    if (state.needLogin) {
+                        TextButton(onClick = { AuthGate.requestLogin() }) { Text("去登录") }
+                    }
                     if (state.needChallenge) {
                         TextButton(onClick = { AuthGate.open() }) { Text("去验证") }
                     }

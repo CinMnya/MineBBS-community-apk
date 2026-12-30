@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.MineBbs
@@ -209,10 +213,38 @@ private fun MessageRowView(row: MessageRow, onClick: () -> Unit) {
 }
 
 @Composable
-fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit) {
+fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: () -> Unit) {
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
     var reload by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var confirmLogout by remember { mutableStateOf(false) }
+    var loggingOut by remember { mutableStateOf(false) }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { if (!loggingOut) confirmLogout = false },
+            title = { Text("退出登录") },
+            text = { Text("退出后需要重新登录才能发帖、查看消息。确定退出吗？") },
+            confirmButton = {
+                TextButton(
+                    enabled = !loggingOut,
+                    onClick = {
+                        loggingOut = true
+                        scope.launch {
+                            DataRepo.logout()
+                            loggingOut = false
+                            confirmLogout = false
+                            onLoggedOut()
+                        }
+                    }
+                ) { Text(if (loggingOut) "正在退出…" else "退出") }
+            },
+            dismissButton = {
+                TextButton(enabled = !loggingOut, onClick = { confirmLogout = false }) { Text("取消") }
+            }
+        )
+    }
 
     Column(
         Modifier
@@ -229,76 +261,110 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit) {
             )
         } else {
             val (state, _) = rememberLoad("account", reload, gate) { DataRepo.account() }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                val info = (state as? LoadState.Ok)?.value
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val avatar = info?.avatar
-                    if (!avatar.isNullOrBlank()) {
-                        AsyncImage(
-                            model = avatar,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+            when (val s = state) {
+                is LoadState.Error -> {
+                    if (s.needLogin) {
+                        LoginRequired(
+                            title = "登录已过期",
+                            message = "登录状态已经失效，需要重新登录。",
+                            action = "重新登录",
+                            onAction = onLogin
                         )
                     } else {
                         Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Filled.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = s.message,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.5.sp
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                TextButton(onClick = { reload++ }) { Text("重试") }
+                            }
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = info?.username ?: "已登录 MineBBS",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "MineBBS 社区 · 非官方客户端",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
+                }
+                is LoadState.Ok -> {
+                    val info = s.value
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val avatar = info.avatar
+                            if (!avatar.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = avatar,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = info.username?.takeIf { it.isNotBlank() } ?: "MineBBS 用户",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "MineBBS 社区 · 非官方客户端",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        info.profileUrl?.takeIf { it.isNotBlank() }?.let { profileUrl ->
+                            EntryRow("我的资料", "查看个人主页与发帖记录") { onOpenUrl(profileUrl) }
+                            RowDivider()
+                        }
+                        EntryRow("消息中心", "通知与私信") { onOpenUrl("${MineBbs.BASE}/direct-messages/") }
+                        RowDivider()
+                        EntryRow("通知") { onOpenUrl("${MineBbs.BASE}/account/alerts") }
+                        RowDivider()
+                        EntryRow("账户设置", "头像、邮箱、密码与隐私选项") { onOpenUrl("${MineBbs.BASE}/account/") }
+                        RowDivider()
+                        EntryRow("退出登录") { confirmLogout = true }
+                        Spacer(Modifier.height(20.dp))
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                info?.profileUrl?.let { profileUrl ->
-                    EntryRow("我的资料", "查看个人主页与发帖记录") { onOpenUrl(profileUrl) }
-                    RowDivider()
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
-                EntryRow("消息中心", "通知与私信") { onOpenUrl("${MineBbs.BASE}/direct-messages/") }
-                RowDivider()
-                EntryRow("通知") { onOpenUrl("${MineBbs.BASE}/account/alerts") }
-                RowDivider()
-                EntryRow("账户设置", "头像、邮箱、密码与隐私选项") { onOpenUrl("${MineBbs.BASE}/account/") }
-                RowDivider()
-                EntryRow("退出登录") { onOpenUrl("${MineBbs.BASE}/logout/") }
-                Spacer(Modifier.height(20.dp))
             }
         }
     }

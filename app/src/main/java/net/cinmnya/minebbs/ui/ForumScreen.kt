@@ -75,7 +75,7 @@ fun ForumScreen(
             threads = d.threads
             nextUrl = d.nextPageUrl
         } catch (e: ChallengeRequired) {
-            AuthGate.open()
+            AuthGate.open(e.url)
             error = "需要完成安全验证"
         } catch (e: Exception) {
             error = e.message?.takeIf { it.isNotBlank() } ?: "加载失败"
@@ -93,7 +93,7 @@ fun ForumScreen(
                 threads = threads + d.threads
                 nextUrl = d.nextPageUrl
             } catch (e: ChallengeRequired) {
-                AuthGate.open()
+                AuthGate.open(e.url)
             } catch (e: Exception) {
                 error = e.message ?: "加载下一页失败"
             }

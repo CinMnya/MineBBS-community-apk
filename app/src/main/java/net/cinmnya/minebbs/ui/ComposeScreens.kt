@@ -91,7 +91,7 @@ fun ReplyScreen(
                     needWeb = r.needWeb
                 }
             } catch (e: ChallengeRequired) {
-                AuthGate.open()
+                AuthGate.open(e.url)
                 error = "需要完成安全验证"
                 needWeb = true
             } catch (e: Exception) {
@@ -242,7 +242,7 @@ fun NewThreadScreen(
                     needWeb = r.needWeb
                 }
             } catch (e: ChallengeRequired) {
-                AuthGate.open()
+                AuthGate.open(e.url)
                 error = "需要完成安全验证"
                 needWeb = true
             } catch (e: Exception) {

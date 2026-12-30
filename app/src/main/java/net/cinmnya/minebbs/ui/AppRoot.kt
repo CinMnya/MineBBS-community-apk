@@ -19,6 +19,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +118,13 @@ fun AppRoot() {
 
     BackHandler(enabled = stack.isNotEmpty()) {
         stack.removeAt(stack.lastIndex)
+    }
+
+    val loginReq = AuthGate.loginRequests.value
+    LaunchedEffect(loginReq) {
+        if (loginReq > 0 && stack.lastOrNull() !is Route.Login) {
+            stack.add(Route.Login)
+        }
     }
 
     if (AuthGate.visible.value) {
@@ -271,7 +279,8 @@ fun AppRoot() {
                         )
                         else -> MeTabScreen(
                             onOpenUrl = ::openUrl,
-                            onLogin = { stack.add(Route.Login) }
+                            onLogin = { stack.add(Route.Login) },
+                            onLoggedOut = { refreshAll() }
                         )
                     }
                 }

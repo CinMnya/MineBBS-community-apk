@@ -175,7 +175,7 @@ fun LoginScreen(
                                         is LoginOutcome.NeedWeb -> needWebReason = result.message
                                     }
                                 } catch (e: ChallengeRequired) {
-                                    AuthGate.open()
+                                    AuthGate.open(e.url)
                                 } catch (e: Exception) {
                                     error = e.message?.takeIf { it.isNotBlank() } ?: "登录失败"
                                 } finally {
