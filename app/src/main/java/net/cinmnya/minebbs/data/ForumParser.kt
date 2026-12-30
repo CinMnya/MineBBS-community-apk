@@ -224,6 +224,11 @@ object ForumParser {
             BASE
         )
 
+        val carouselApplyUrl = abs(
+            doc.selectFirst("[data-widget-key=forum_slide] a.apply_button[href]")?.attr("href"),
+            BASE
+        )
+
         return HomeData(
             carousel = carousel,
             featured = featured,
@@ -232,7 +237,8 @@ object ForumParser {
             latestResources = latestResources,
             latestReplies = latestReplies,
             sign = parseDailySign(html),
-            featuredUrl = featuredUrl
+            featuredUrl = featuredUrl,
+            carouselApplyUrl = carouselApplyUrl
         )
     }
 
@@ -899,6 +905,26 @@ object ForumParser {
         val defaultType = form.selectFirst("input[name=discussion_type][checked]")?.attr("value")
             ?.takeIf { it.isNotBlank() } ?: types.firstOrNull()?.value ?: "discussion"
         val hasPollFields = form.selectFirst("input[name='poll[question]'], textarea[name='poll[question]']") != null
+        val hasRedPacket = form.selectFirst("input[name=total_point]") != null
+        fun selectOptions(name: String): List<SelectOption> =
+            form.select("select[name=$name] option").mapNotNull { opt ->
+                val v = opt.attr("value")
+                if (v.isBlank()) null else SelectOption(value = v, label = cleanText(opt.text()))
+            }
+        val currencies = selectOptions("currency_id")
+        val hasReward = form.selectFirst("input[name=reward_amount]") != null
+        val rewardCurrencies = selectOptions("reward_currency_id")
+        val paymentInput = form.selectFirst(
+            "input[name=payment_password], input[name=bonus_password], input[name=payment_password_input]"
+        )
+        val formText = cleanText(form.text())
+        val needsPaymentSetup = formText.contains("尚未设置支付密码") || formText.contains("请先设置支付密码")
+        val paymentPasswordSet = paymentInput != null || !needsPaymentSetup
+        val paymentPasswordUrl = abs(
+            form.selectFirst("a[href*='/credits/payment-password']")?.attr("href")
+                ?: form.selectFirst("a[href*='payment-password']")?.attr("href"),
+            BASE
+        )
         return PostThreadForm(
             action = action,
             token = token,
@@ -908,7 +934,13 @@ object ForumParser {
             hasSourceUrl = hasSourceUrl,
             types = types,
             defaultType = defaultType,
-            hasPollFields = hasPollFields
+            hasPollFields = hasPollFields,
+            hasRedPacket = hasRedPacket,
+            currencies = currencies,
+            hasReward = hasReward,
+            rewardCurrencies = rewardCurrencies,
+            paymentPasswordSet = paymentPasswordSet,
+            paymentPasswordUrl = paymentPasswordUrl
         )
     }
 
@@ -1050,11 +1082,13 @@ object ForumParser {
     fun parseSimplePage(html: String, fallbackTitle: String = "页面"): SimplePage {
         val doc = Jsoup.parse(html, BASE)
         val content = doc.selectFirst(".p-body-pageContent") ?: doc.body()
-        val title = cleanText(
+        val parsedTitle = cleanText(
             doc.selectFirst(".p-title-value")?.text()
                 ?: doc.selectFirst(".p-body-header .p-title")?.text()
                 ?: doc.title().substringBefore(" | ").trim()
-        ).ifEmpty { fallbackTitle }
+        )
+        val title = parsedTitle.takeIf { it.isNotEmpty() && it != "搜索" && it != "搜索结果" }
+            ?: fallbackTitle
 
         val items = mutableListOf<SimpleItem>()
         val seen = mutableSetOf<String>()
@@ -1130,6 +1164,21 @@ object ForumParser {
                     badge = item.selectFirst(".label")?.text()?.let { cleanText(it) }
                 )
             )
+        }
+
+        // 成就 / 勋章页面：站点用 trophy 区块展示，尽量提取名称和说明
+        content.select(".trophyList .trophy, .trophy").forEach { item ->
+            val nameEl = item.selectFirst(".trophy-name, .trophy-title, h3, h4, strong, .trophy-content a")
+            val name = nameEl?.text()?.let { cleanText(it) }.orEmpty()
+                .ifEmpty { cleanText(item.text()).take(60) }
+            val desc = item.selectFirst(".trophy-description, .trophy-content, p")?.text()
+                ?.let { cleanText(it) }?.take(160)
+                ?.takeIf { it.isNotEmpty() && it != name }
+            val points = item.selectFirst(".trophy-points, .label")?.text()?.let { cleanText(it) }
+                ?.takeIf { it.isNotEmpty() }
+            if (name.isNotEmpty()) {
+                add(SimpleItem(title = name, subtitle = points, snippet = desc, icon = abs(item.selectFirst("img")?.attr("src"), BASE)))
+            }
         }
 
         val pairs = mutableListOf<Pair<String, String>>()
@@ -1314,6 +1363,7 @@ object ForumParser {
             var s = 0
             if (action.contains("register")) s += 6
             if (action.contains("lost-password") || action.contains("password")) s += 6
+            if (action.contains("/resources/add") || action.contains("payment-password")) s += 8
             if (form.attr("method").equals("post", true)) s += 2
             if (form.selectFirst("input[type=password], input[name=password]") != null) s += 3
             if (form.selectFirst("input[type=email], input[name=email]") != null) s += 2

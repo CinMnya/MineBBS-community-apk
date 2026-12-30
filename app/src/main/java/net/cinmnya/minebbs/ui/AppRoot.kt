@@ -24,10 +24,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import net.cinmnya.minebbs.data.AccountManager
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.MineBbs
@@ -37,7 +42,7 @@ sealed interface Route {
     data class Thread(val url: String) : Route
     data class Resource(val url: String) : Route
     data class Web(val url: String, val title: String, val refreshOnExit: Boolean = false, val closeOnLogin: Boolean = false) : Route
-    data object Login : Route
+    data class Login(val addMode: Boolean = false) : Route
     data object Search : Route
     data class Reply(val threadUrl: String, val threadId: String) : Route
     data class NewThread(val forumUrl: String, val forumTitle: String) : Route
@@ -49,6 +54,7 @@ sealed interface Route {
     data class NewConversation(val url: String, val to: String) : Route
     data class GenericForm(val url: String, val title: String) : Route
     data class ResourceCategory(val url: String, val title: String) : Route
+    data object Accounts : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -75,7 +81,7 @@ fun AppRoot() {
         }
         val rest = clean.removePrefix(MineBbs.BASE)
         if (rest.startsWith("/login")) {
-            stack.add(Route.Login)
+            stack.add(Route.Login())
             return
         }
         if (Regex("""^/register/?(\?.*)?$""").matches(rest)) {
@@ -84,6 +90,14 @@ fun AppRoot() {
         }
         if (Regex("""^/(?:lost-password|password-reset)/?(\?.*)?$""").matches(rest)) {
             stack.add(Route.GenericForm(clean, "找回密码"))
+            return
+        }
+        if (Regex("""^/credits/payment-password(?:[/?#]|$)""").containsMatchIn(rest)) {
+            stack.add(Route.GenericForm(clean, "设置支付密码"))
+            return
+        }
+        if (Regex("""^/resources/add(?:[/?#]|$)""").containsMatchIn(rest)) {
+            stack.add(Route.GenericForm(clean, "发布资源"))
             return
         }
         if (rest.startsWith("/direct-messages/add") || rest.startsWith("/conversations/add")) {
@@ -111,14 +125,14 @@ fun AppRoot() {
             stack.add(Route.Member(clean.trimEnd('/') + "/"))
             return
         }
-        if (Regex("""^/members/[^/?#]+/(recent-content|about)/?$""").matches(rest) ||
+        if (Regex("""^/members/[^/?#]+/(recent-content|about|trophies)/?$""").matches(rest) ||
             rest.startsWith("/award/") || rest.startsWith("/tool-shop/")
         ) {
             stack.add(Route.SimplePage(clean, "会员资料"))
             return
         }
         if (rest.startsWith("/resources/authors/")) {
-            stack.add(Route.SimplePage(clean, "资源"))
+            stack.add(Route.ResourceCategory(clean, "TA 的资源"))
             return
         }
         val thread = Regex("""^/threads/([^/?#]+)""").find(rest)
@@ -145,6 +159,10 @@ fun AppRoot() {
             stack.add(Route.Thread(clean))
             return
         }
+        if (rest.startsWith("/search/member")) {
+            stack.add(Route.SimplePage(clean, "TA 的主题"))
+            return
+        }
         if (Regex("""^/search/(\?.*)?$""").matches(rest)) {
             stack.add(Route.Search)
             return
@@ -157,6 +175,17 @@ fun AppRoot() {
         AuthGate.finished.value += 1
     }
 
+    val scope = rememberCoroutineScope()
+    val gate = AuthGate.finished.value
+    // 登录成功后把当前账号保存到本机账号列表，用于多账号切换
+    LaunchedEffect(gate) {
+        if (MineBbs.isLoggedIn()) {
+            withContext(Dispatchers.IO) {
+                runCatching { AccountManager.saveCurrentSession() }
+            }
+        }
+    }
+
     BackHandler(enabled = stack.isNotEmpty()) {
         stack.removeAt(stack.lastIndex)
     }
@@ -164,7 +193,7 @@ fun AppRoot() {
     val loginReq = AuthGate.loginRequests.value
     LaunchedEffect(loginReq) {
         if (loginReq > 0 && stack.lastOrNull() !is Route.Login) {
-            stack.add(Route.Login)
+            stack.add(Route.Login())
         }
     }
 
@@ -268,7 +297,10 @@ fun AppRoot() {
                     title = route.title,
                     closeOnLogin = route.closeOnLogin || route.url.contains("/login") || route.url.contains("/register"),
                     onLoggedIn = {
-                        while (stack.isNotEmpty() && (stack.last() is Route.Web || stack.last() is Route.Login)) {
+                        while (stack.isNotEmpty() && (
+                                stack.last() is Route.Web || stack.last() is Route.Login || stack.last() is Route.Accounts
+                                )
+                        ) {
                             stack.removeAt(stack.lastIndex)
                         }
                         refreshAll()
@@ -278,10 +310,42 @@ fun AppRoot() {
                         if (route.refreshOnExit) refreshAll()
                     }
                 )
-                is Route.Login -> LoginScreen(
+                is Route.Accounts -> AccountsScreen(
                     onBack = pop,
+                    onAddAccount = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { AccountManager.saveCurrentSession() }
+                            }
+                            AccountManager.clearForNewAccount()
+                            AuthGate.finished.value += 1
+                            stack.add(Route.Login(addMode = true))
+                        }
+                    },
+                    onSwitched = {
+                        pop()
+                        refreshAll()
+                    }
+                )
+                is Route.Login -> LoginScreen(
+                    onBack = {
+                        pop()
+                        if (route.addMode && !MineBbs.isLoggedIn()) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { AccountManager.restoreCurrent() }
+                                }
+                                refreshAll()
+                            }
+                        }
+                    },
                     onDone = {
                         pop()
+                        if (route.addMode) {
+                            while (stack.isNotEmpty() && stack.last() is Route.Accounts) {
+                                stack.removeAt(stack.lastIndex)
+                            }
+                        }
                         refreshAll()
                     },
                     onOpenWeb = { url, title ->
@@ -330,7 +394,8 @@ fun AppRoot() {
                                 refreshOnExit = false
                             )
                         )
-                    }
+                    },
+                    onOpenUrl = ::openUrl
                 )
             }
         } else {
@@ -358,7 +423,7 @@ fun AppRoot() {
                     when (tab) {
                         0 -> HomeScreen(
                             onOpenUrl = ::openUrl,
-                            onLogin = { stack.add(Route.Login) },
+                            onLogin = { stack.add(Route.Login()) },
                             onCompose = { url, title -> stack.add(Route.NewThread(url, title)) }
                         )
                         1 -> ForumTabScreen(::openUrl)
@@ -368,12 +433,13 @@ fun AppRoot() {
                         )
                         3 -> MessagesTabScreen(
                             onOpenUrl = ::openUrl,
-                            onLogin = { stack.add(Route.Login) }
+                            onLogin = { stack.add(Route.Login()) }
                         )
                         else -> MeTabScreen(
                             onOpenUrl = ::openUrl,
-                            onLogin = { stack.add(Route.Login) },
-                            onLoggedOut = { refreshAll() }
+                            onLogin = { stack.add(Route.Login()) },
+                            onLoggedOut = { refreshAll() },
+                            onAccounts = { stack.add(Route.Accounts) }
                         )
                     }
                 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -41,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +54,7 @@ import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.HttpError
+import net.cinmnya.minebbs.data.MineBbs
 import net.cinmnya.minebbs.data.PostThreadForm
 import net.cinmnya.minebbs.data.SelectOption
 
@@ -184,7 +188,8 @@ fun NewThreadScreen(
     forumTitle: String,
     onBack: () -> Unit,
     onDone: (String) -> Unit,
-    onOpenWeb: () -> Unit
+    onOpenWeb: () -> Unit,
+    onOpenUrl: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val (state, reload) = rememberLoad(forumUrl) { DataRepo.threadForm(forumUrl) }
@@ -198,6 +203,12 @@ fun NewThreadScreen(
     var chosenType by remember { mutableStateOf<String?>(null) }
     var pollQuestion by remember { mutableStateOf("") }
     var pollOptions by remember { mutableStateOf("") }
+    var redPacketAmount by remember { mutableStateOf("0") }
+    var redPacketCount by remember { mutableStateOf("0") }
+    var redPacketMessage by remember { mutableStateOf("") }
+    var currencyId by remember { mutableStateOf<String?>(null) }
+    var rewardAmount by remember { mutableStateOf("0") }
+    var rewardCurrencyId by remember { mutableStateOf<String?>(null) }
     var watchThread by remember { mutableStateOf(true) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -217,6 +228,31 @@ fun NewThreadScreen(
             needWeb = false
             return
         }
+        val rpAmount = redPacketAmount.trim().toIntOrNull() ?: 0
+        val rpCount = redPacketCount.trim().toIntOrNull() ?: 0
+        val rwAmount = rewardAmount.trim().toIntOrNull() ?: 0
+        if (form.hasRedPacket) {
+            if (rpAmount < 0 || rpCount < 0) {
+                error = "红包金额和个数不能为负数"
+                needWeb = false
+                return
+            }
+            if (rpAmount > 0 && rpCount <= 0) {
+                error = "发红包需要填写红包个数"
+                needWeb = false
+                return
+            }
+            if (rpCount > 0 && rpAmount <= 0) {
+                error = "填写了红包个数，红包金额需要大于 0"
+                needWeb = false
+                return
+            }
+        }
+        if (form.hasReward && type == "question" && rwAmount < 0) {
+            error = "悬赏金额不能为负数"
+            needWeb = false
+            return
+        }
         submitting = true
         error = null
         needWeb = false
@@ -233,7 +269,13 @@ fun NewThreadScreen(
                     pollQuestion = if (type == "poll") pollQuestion.trim() else null,
                     pollOptions = if (type == "poll") options else emptyList(),
                     watchThread = watchThread,
-                    markdown = markdown
+                    markdown = markdown,
+                    redPacketAmount = rpAmount,
+                    redPacketCount = rpCount,
+                    redPacketMessage = redPacketMessage.trim(),
+                    currencyId = currencyId,
+                    rewardAmount = if (type == "question") rwAmount else 0,
+                    rewardCurrencyId = rewardCurrencyId
                 )
                 if (r.ok && !r.nextUrl.isNullOrBlank()) {
                     onDone(r.nextUrl)
@@ -295,6 +337,7 @@ fun NewThreadScreen(
                 val form = s.value
                 val prefixLabel = form.prefixes.firstOrNull { it.value == prefixId }?.label ?: "选择前缀（可选）"
                 val licenseLabel = form.licenses.firstOrNull { it.value == license }?.label ?: "内容版权许可（可选）"
+                val currentType = chosenType ?: form.defaultType.ifBlank { "discussion" }
                 Column(
                     Modifier
                         .fillMaxSize()
@@ -388,6 +431,108 @@ fun NewThreadScreen(
                             placeholder = { Text("原帖地址（可选，http 开头）", fontSize = 14.sp) },
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 14.sp),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                    }
+                    if (form.hasRedPacket) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "红包",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (form.currencies.size > 1) {
+                            val curValue = currencyId ?: form.currencies.first().value
+                            val curLabel = form.currencies.firstOrNull { it.value == curValue }?.label ?: "选择货币"
+                            SelectField(
+                                current = curLabel,
+                                options = form.currencies,
+                                noneLabel = curLabel,
+                                onSelect = { currencyId = it }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = redPacketAmount,
+                                onValueChange = { v -> redPacketAmount = v.filter { it.isDigit() }.take(7) },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("红包金额", fontSize = 12.5.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = TextStyle(fontSize = 14.5.sp),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            OutlinedTextField(
+                                value = redPacketCount,
+                                onValueChange = { v -> redPacketCount = v.filter { it.isDigit() }.take(5) },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("红包个数", fontSize = 12.5.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = TextStyle(fontSize = 14.5.sp),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = redPacketMessage,
+                            onValueChange = { if (it.length <= 10) redPacketMessage = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("红包留言", fontSize = 12.5.sp) },
+                            supportingText = {
+                                Text("还可以输入 ${10 - redPacketMessage.length} 字", fontSize = 11.5.sp)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 14.5.sp),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        if (!form.paymentPasswordSet) {
+                            Text(
+                                text = "尚未设置支付密码，进行转账、打赏或发红包前需要先设置。",
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            TextButton(
+                                onClick = {
+                                    onOpenUrl(form.paymentPasswordUrl ?: "${MineBbs.BASE}/credits/payment-password")
+                                },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                            ) { Text("立即设置支付密码", fontSize = 13.sp) }
+                        }
+                    }
+                    if (form.hasReward && currentType == "question") {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "悬赏",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (form.rewardCurrencies.size > 1) {
+                            val rv = rewardCurrencyId ?: form.rewardCurrencies.first().value
+                            val rl = form.rewardCurrencies.firstOrNull { it.value == rv }?.label ?: "选择货币"
+                            SelectField(
+                                current = rl,
+                                options = form.rewardCurrencies,
+                                noneLabel = rl,
+                                onSelect = { rewardCurrencyId = it }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        OutlinedTextField(
+                            value = rewardAmount,
+                            onValueChange = { v -> rewardAmount = v.filter { it.isDigit() }.take(6) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("悬赏金额", fontSize = 12.5.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = TextStyle(fontSize = 14.5.sp),
                             shape = RoundedCornerShape(10.dp)
                         )
                     }

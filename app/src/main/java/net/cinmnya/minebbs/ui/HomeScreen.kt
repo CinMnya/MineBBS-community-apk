@@ -182,7 +182,7 @@ fun HomeScreen(
                                     .padding(vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                NodeIcon(node.icon, 30)
+                                NodeIcon(node.title, 30)
                                 Spacer(Modifier.width(10.dp))
                                 Text(node.title, fontSize = 14.sp)
                             }
@@ -228,7 +228,7 @@ private fun HomeList(
 
         if (data.carousel.isNotEmpty()) {
             item(key = "carousel") {
-                HomeCarousel(data.carousel, onOpenUrl)
+                HomeCarousel(data.carousel, data.carouselApplyUrl, onOpenUrl)
             }
         }
 
@@ -363,9 +363,9 @@ private fun SignCard(
     }
 }
 
-/** 首页轮播图：支持左右滑动和自动播放，底部显示页码圆点。 */
+/** 首页轮播图：支持左右滑动和自动播放，底部显示页码圆点，右上角是站点的「申请轮播图」入口。 */
 @Composable
-private fun HomeCarousel(items: List<CarouselItem>, onOpenUrl: (String) -> Unit) {
+private fun HomeCarousel(items: List<CarouselItem>, applyUrl: String?, onOpenUrl: (String) -> Unit) {
     val state = rememberPagerState(pageCount = { items.size })
     if (items.size > 1) {
         LaunchedEffect(items.size) {
@@ -377,25 +377,42 @@ private fun HomeCarousel(items: List<CarouselItem>, onOpenUrl: (String) -> Unit)
         }
     }
     Column(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
-        HorizontalPager(
-            state = state,
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            pageSpacing = 8.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(150.dp)
-        ) { page ->
-            val item = items[page]
-            AsyncImage(
-                model = item.image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+        Box(Modifier.fillMaxWidth()) {
+            HorizontalPager(
+                state = state,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                pageSpacing = 8.dp,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(enabled = item.link.isNotBlank()) { onOpenUrl(item.link) }
-            )
+                    .fillMaxWidth()
+                    .height(150.dp)
+            ) { page ->
+                val item = items[page]
+                AsyncImage(
+                    model = item.image,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable(enabled = item.link.isNotBlank()) { onOpenUrl(item.link) }
+                )
+            }
+            if (!applyUrl.isNullOrBlank()) {
+                Text(
+                    text = "申请轮播图",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 20.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                        .clickable { onOpenUrl(applyUrl) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
         }
         if (items.size > 1) {
             Row(
@@ -485,14 +502,13 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.Top) {
             if (!item.icon.isNullOrBlank()) {
-                val imgShape = if (item.isResource) RoundedCornerShape(7.dp) else CircleShape
                 AsyncImage(
                     model = item.icon,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(imgShape)
+                        .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -574,31 +590,9 @@ private fun CategoryCard(cat: HomeCategory, onOpenUrl: (String) -> Unit) {
     }
 }
 
-/** 站点版块的 FontAwesome 图标名映射到 emoji，离线也能显示，不需要加载字体。 */
-internal fun nodeEmoji(icon: String?): String {
-    val key = icon?.lowercase().orEmpty()
-    return when {
-        key.contains("newspaper") || key.contains("bullhorn") || key.contains("megaphone") -> "📰"
-        key.contains("comment") || key.contains("chat") || key.contains("message") -> "💬"
-        key.contains("cube") || key.contains("puzzle") || key.contains("plug") -> "🧩"
-        key.contains("gear") || key.contains("cog") || key.contains("wrench") || key.contains("screwdriver") -> "⚙️"
-        key.contains("gamepad") || key.contains("game") -> "🎮"
-        key.contains("cart") || key.contains("shop") || key.contains("store") -> "🛒"
-        key.contains("palette") || key.contains("paint") || key.contains("brush") -> "🎨"
-        key.contains("book") || key.contains("graduation") || key.contains("scroll") -> "📚"
-        key.contains("award") || key.contains("trophy") || key.contains("medal") -> "🏆"
-        key.contains("code") || key.contains("terminal") -> "💻"
-        key.contains("server") || key.contains("database") || key.contains("hdd") -> "🖥️"
-        key.contains("globe") || key.contains("world") || key.contains("map") -> "🌐"
-        key.contains("shield") || key.contains("lock") -> "🛡️"
-        key.contains("star") || key.contains("sparkle") -> "✨"
-        key.contains("heart") -> "❤️"
-        else -> "💠"
-    }
-}
-
+/** 版块图标：用版块名第一个字做成方形图标，不再用 emoji。 */
 @Composable
-internal fun NodeIcon(icon: String?, size: Int) {
+internal fun NodeIcon(title: String, size: Int) {
     Box(
         modifier = Modifier
             .size(size.dp)
@@ -606,7 +600,13 @@ internal fun NodeIcon(icon: String?, size: Int) {
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = nodeEmoji(icon), fontSize = (size * 0.52f).sp, lineHeight = (size * 0.6f).sp)
+        Text(
+            text = title.trim().take(1).ifEmpty { "版" },
+            fontSize = (size * 0.44f).sp,
+            lineHeight = (size * 0.56f).sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
     }
 }
 
@@ -619,7 +619,7 @@ fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top
     ) {
-        NodeIcon(node.icon, 38)
+        NodeIcon(node.title, 38)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -665,7 +665,7 @@ fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(16.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(4.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         )
                         Spacer(Modifier.width(6.dp))

@@ -68,7 +68,8 @@ data class HomeData(
     val latestResources: List<LatestResource> = emptyList(),
     val latestReplies: List<LatestThread> = emptyList(),
     val sign: DailySign? = null,
-    val featuredUrl: String? = null
+    val featuredUrl: String? = null,
+    val carouselApplyUrl: String? = null
 )
 
 /** 首页「每日签到」卡片状态。未签到时 form 是站点给的签到表单；游客或已签到时可能为空。 */
@@ -365,7 +366,13 @@ data class PostThreadForm(
     val hasSourceUrl: Boolean,
     val types: List<SelectOption> = emptyList(),
     val defaultType: String = "discussion",
-    val hasPollFields: Boolean = false
+    val hasPollFields: Boolean = false,
+    val hasRedPacket: Boolean = false,
+    val currencies: List<SelectOption> = emptyList(),
+    val hasReward: Boolean = false,
+    val rewardCurrencies: List<SelectOption> = emptyList(),
+    val paymentPasswordSet: Boolean = true,
+    val paymentPasswordUrl: String? = null
 )
 
 /** 通用原生页面的列表项，用于会员的近期信息、资源、勋章、背包等子页面。 */

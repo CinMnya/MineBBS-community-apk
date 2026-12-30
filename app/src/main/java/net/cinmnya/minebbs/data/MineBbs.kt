@@ -308,7 +308,13 @@ object MineBbs {
         pollQuestion: String? = null,
         pollOptions: List<String> = emptyList(),
         watchThread: Boolean = true,
-        markdown: Boolean = true
+        markdown: Boolean = true,
+        redPacketAmount: Int = 0,
+        redPacketCount: Int = 0,
+        redPacketMessage: String = "",
+        currencyId: String? = null,
+        rewardAmount: Int = 0,
+        rewardCurrencyId: String? = null
     ): FormResult {
         val t = title.trim()
         if (t.isEmpty()) return FormResult(false, "标题不能为空", null)
@@ -340,6 +346,23 @@ object MineBbs {
             fields.add("poll[max_votes_value]" to "1")
             fields.add("poll[change_vote]" to "1")
             fields.add("poll[view_results_unvoted]" to "1")
+        }
+        if (form.hasRedPacket) {
+            fields.add("currency_id" to (currencyId?.takeIf { it.isNotBlank() } ?: form.currencies.firstOrNull()?.value ?: "1"))
+            fields.add("total_point" to redPacketAmount.coerceAtLeast(0).toString())
+            fields.add("total_people" to redPacketCount.coerceAtLeast(0).toString())
+            fields.add("bonus_message" to redPacketMessage.trim().take(10))
+        }
+        if (form.hasReward) {
+            fields.add(
+                "reward_currency_id" to (
+                    rewardCurrencyId?.takeIf { it.isNotBlank() }
+                        ?: form.rewardCurrencies.firstOrNull()?.value
+                        ?: form.currencies.firstOrNull()?.value
+                        ?: "1"
+                    )
+            )
+            fields.add("reward_amount" to rewardAmount.coerceAtLeast(0).toString())
         }
         if (watchThread) {
             fields.add("watch_thread" to "1")
@@ -455,6 +478,9 @@ object MineBbs {
                 if (values[f.name] == "1") {
                     fields.add(f.name to f.value.ifBlank { "1" })
                 }
+            } else if (f.name == "message_html") {
+                val text = values[f.name] ?: f.value
+                fields.add(f.name to if (text.isBlank()) "" else ForumParser.plainToHtml(text))
             } else {
                 fields.add(f.name to (values[f.name] ?: f.value))
             }
@@ -669,7 +695,13 @@ object DataRepo {
         pollQuestion: String? = null,
         pollOptions: List<String> = emptyList(),
         watchThread: Boolean = true,
-        markdown: Boolean = true
+        markdown: Boolean = true,
+        redPacketAmount: Int = 0,
+        redPacketCount: Int = 0,
+        redPacketMessage: String = "",
+        currencyId: String? = null,
+        rewardAmount: Int = 0,
+        rewardCurrencyId: String? = null
     ): FormResult = withContext(Dispatchers.IO) {
         MineBbs.createThread(
             forumUrl = forumUrl,
@@ -682,7 +714,13 @@ object DataRepo {
             pollQuestion = pollQuestion,
             pollOptions = pollOptions,
             watchThread = watchThread,
-            markdown = markdown
+            markdown = markdown,
+            redPacketAmount = redPacketAmount,
+            redPacketCount = redPacketCount,
+            redPacketMessage = redPacketMessage,
+            currencyId = currencyId,
+            rewardAmount = rewardAmount,
+            rewardCurrencyId = rewardCurrencyId
         )
     }
 }

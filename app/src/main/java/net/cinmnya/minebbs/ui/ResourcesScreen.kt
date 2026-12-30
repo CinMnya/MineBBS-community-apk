@@ -270,7 +270,7 @@ fun ResourcesTabScreen(
         TopBar(
             title = "资源",
             actions = {
-                IconButton(onClick = { onOpenWeb("${MineBbs.BASE}/resources/add", "发布资源") }) {
+                IconButton(onClick = { onOpenUrl("${MineBbs.BASE}/resources/add") }) {
                     Icon(Icons.Filled.Add, contentDescription = "发布资源")
                 }
                 RefreshAction { refreshToken++ }
@@ -287,7 +287,7 @@ fun ResourcesTabScreen(
     }
 }
 
-/** 资源分类页：分类下的资源列表，原生显示。 */
+/** 资源分类页：分类下的资源列表，原生显示，支持原生翻页。 */
 @Composable
 fun ResourceCategoryScreen(
     url: String,
@@ -297,31 +297,105 @@ fun ResourceCategoryScreen(
     onOpenWeb: (String, String) -> Unit
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, _) = rememberLoad(url, refreshToken) { DataRepo.resources(url) }
+    var title by remember { mutableStateOf(fallbackTitle) }
+    var items by remember { mutableStateOf<List<ResourceSummary>>(emptyList()) }
+    var nextUrl by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val gate = AuthGate.finished.value
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(url, refreshToken, gate) {
+        loading = true
+        error = null
+        items = emptyList()
+        nextUrl = null
+        try {
+            val d = DataRepo.resources(url)
+            title = d.title.takeIf { it.isNotBlank() && it != "资源" } ?: fallbackTitle
+            items = d.items
+            nextUrl = d.nextPageUrl
+        } catch (e: ChallengeRequired) {
+            AuthGate.open(e.url)
+            error = "需要完成安全验证"
+        } catch (e: Exception) {
+            error = e.message?.takeIf { it.isNotBlank() } ?: "加载失败"
+        }
+        loading = false
+    }
+
+    fun loadMore() {
+        val next = nextUrl ?: return
+        if (loadingMore) return
+        loadingMore = true
+        scope.launch {
+            try {
+                val d = DataRepo.resources(next)
+                items = items + d.items
+                nextUrl = d.nextPageUrl
+            } catch (e: ChallengeRequired) {
+                AuthGate.open(e.url)
+            } catch (e: Exception) {
+                error = e.message ?: "加载下一页失败"
+            }
+            loadingMore = false
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
     ) {
-        val title = (state as? LoadState.Ok)?.value?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle
         TopBar(
-            title = title,
+            title = title.ifBlank { "资源" },
             onBack = onBack,
             actions = { RefreshAction { refreshToken++ } }
         )
-        StateHost(state, onRetry = { refreshToken++ }) { d ->
-            LazyColumn(
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            error != null && items.isEmpty() -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.size(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { refreshToken++ }) { Text("重试") }
+                        TextButton(onClick = { onOpenWeb(url, title.ifBlank { "资源" }) }) { Text("用网页") }
+                    }
+                }
+            }
+            else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                itemsIndexed(d.items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
+                itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
                     ResourceRow(r, onOpenUrl)
                     RowDivider()
                 }
                 item(key = "more") {
-                    if (d.items.isEmpty()) {
-                        Text(
+                    when {
+                        nextUrl != null -> Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (loadingMore) {
+                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            } else {
+                                TextButton(onClick = { loadMore() }) { Text("加载下一页") }
+                            }
+                        }
+                        items.isEmpty() -> Text(
                             text = "这个分类下暂时没有资源",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,15 +404,6 @@ fun ResourceCategoryScreen(
                                 .padding(vertical = 30.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                    } else if (d.nextPageUrl != null) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            TextButton(onClick = { onOpenWeb(d.nextPageUrl, title) }) { Text("加载下一页") }
-                        }
                     }
                 }
             }

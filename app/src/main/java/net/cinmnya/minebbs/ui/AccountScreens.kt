@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import net.cinmnya.minebbs.data.AccountStore
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.MineBbs
@@ -213,9 +214,15 @@ private fun MessageRowView(row: MessageRow, onClick: () -> Unit) {
 }
 
 @Composable
-fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: () -> Unit) {
+fun MeTabScreen(
+    onOpenUrl: (String) -> Unit,
+    onLogin: () -> Unit,
+    onLoggedOut: () -> Unit,
+    onAccounts: () -> Unit = {}
+) {
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
+    val savedCount = remember(gate) { AccountStore.list().size }
     var reload by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
@@ -225,14 +232,16 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: (
         AlertDialog(
             onDismissRequest = { if (!loggingOut) confirmLogout = false },
             title = { Text("退出登录") },
-            text = { Text("退出后需要重新登录才能发帖、查看消息。确定退出吗？") },
+            text = { Text("退出后需要重新登录才能发帖、查看消息，本机保存的这个账号也会一并移除。确定退出吗？") },
             confirmButton = {
                 TextButton(
                     enabled = !loggingOut,
                     onClick = {
                         loggingOut = true
                         scope.launch {
+                            val cur = AccountStore.currentId()
                             DataRepo.logout()
+                            cur?.let { AccountStore.remove(it) }
                             loggingOut = false
                             confirmLogout = false
                             onLoggedOut()
@@ -257,7 +266,14 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: (
                 title = "尚未登录",
                 message = "登录后可以发帖回帖、接收通知和私信、下载资源。\n账号密码只提交给 minebbs.com，不经过任何第三方服务器。",
                 action = "登录 MineBBS",
-                onAction = onLogin
+                onAction = onLogin,
+                footer = {
+                    if (savedCount > 0) {
+                        TextButton(onClick = onAccounts) {
+                            Text("切换已保存的账号（$savedCount）", fontSize = 13.sp)
+                        }
+                    }
+                }
             )
         } else {
             val (state, _) = rememberLoad("account", reload, gate) { DataRepo.account() }
@@ -348,6 +364,8 @@ fun MeTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit, onLoggedOut: (
                         }
                         EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
                         RowDivider()
+                        EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
+                        RowDivider()
                         EntryRow("退出登录") { confirmLogout = true }
                         Spacer(Modifier.height(20.dp))
                     }
@@ -398,7 +416,8 @@ private fun LoginRequired(
     title: String,
     message: String,
     action: String,
-    onAction: () -> Unit
+    onAction: () -> Unit,
+    footer: @Composable () -> Unit = {}
 ) {
     Box(
         Modifier
@@ -423,6 +442,7 @@ private fun LoginRequired(
             )
             Spacer(Modifier.height(16.dp))
             Button(onClick = onAction) { Text(action) }
+            footer()
         }
     }
 }

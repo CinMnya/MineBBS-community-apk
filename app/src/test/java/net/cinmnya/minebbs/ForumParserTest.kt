@@ -680,4 +680,38 @@ class ForumParserTest {
         assertEquals("发送重置密码邮件", lp.submitLabel)
         assertEquals("请输入有效的邮箱地址。", lp.message)
     }
+
+    @Test
+    fun parseCarouselApplyUrl() {
+        val d = ForumParser.parseHome(readSample("11-home.html"))
+        assertEquals("https://www.minebbs.com/threads/minebbs.44295/", d.carouselApplyUrl)
+    }
+
+    @Test
+    fun parseRedPacketFieldsFromNewThread() {
+        val f = ForumParser.parsePostThreadForm(readSample("11-new-thread.html"))
+        assertTrue(f.hasRedPacket)
+        assertTrue(f.currencies.any { it.value == "1" && it.label.contains("金粒") })
+        assertTrue(f.hasReward)
+        assertTrue(f.rewardCurrencies.any { it.value == "1" })
+        assertFalse(f.paymentPasswordSet)
+        assertEquals("https://www.minebbs.com/credits/payment-password", f.paymentPasswordUrl)
+    }
+
+    @Test
+    fun parseSimplePageTitleFallbackForSearch() {
+        val html = """
+            <html data-template="search_results"><body>
+            <h1 class="p-title-value">搜索</h1>
+            <div class="p-body-pageContent">
+              <div class="contentRow">
+                <div class="contentRow-title"><a href="/threads/a.1/">帖子一</a></div>
+                <div class="contentRow-snippet">摘要</div>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+        val p = ForumParser.parseSimplePage(html, "TA 的主题")
+        assertEquals("TA 的主题", p.title)
+        assertTrue(p.items.isNotEmpty())
+    }
 }
