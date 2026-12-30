@@ -1,5 +1,6 @@
 package net.cinmnya.minebbs.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,35 +13,54 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import net.cinmnya.minebbs.data.AuthGate
+import net.cinmnya.minebbs.data.CarouselItem
+import net.cinmnya.minebbs.data.ChallengeRequired
+import net.cinmnya.minebbs.data.DailySign
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.FeaturedItem
 import net.cinmnya.minebbs.data.HomeCategory
@@ -48,11 +68,53 @@ import net.cinmnya.minebbs.data.HomeData
 import net.cinmnya.minebbs.data.HomeNode
 import net.cinmnya.minebbs.data.LatestResource
 import net.cinmnya.minebbs.data.LatestThread
+import net.cinmnya.minebbs.data.MineBbs
 
 @Composable
-fun HomeScreen(onOpenUrl: (String) -> Unit) {
+fun HomeScreen(
+    onOpenUrl: (String) -> Unit,
+    onLogin: () -> Unit = {},
+    onCompose: (String, String) -> Unit = { _, _ -> }
+) {
     var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, reload) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
+    var signing by remember { mutableStateOf(false) }
+    var signError by remember { mutableStateOf<String?>(null) }
+    var showPicker by remember { mutableStateOf(false) }
+    val (state, _) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val loggedIn = MineBbs.isLoggedIn()
+    val homeData = (state as? LoadState.Ok)?.value
+
+    fun doSign(sign: DailySign) {
+        if (signing || sign.signed) return
+        val form = sign.form
+        if (form == null) {
+            if (!loggedIn) onLogin() else signError = "当前页面没有可用的签到表单，可以稍后刷新再试"
+            return
+        }
+        signing = true
+        signError = null
+        scope.launch {
+            try {
+                val r = DataRepo.sign(form)
+                if (r.ok) {
+                    Toast.makeText(context, r.message ?: "签到成功", Toast.LENGTH_SHORT).show()
+                    refreshToken++
+                } else {
+                    signError = r.message ?: "签到失败"
+                }
+            } catch (e: ChallengeRequired) {
+                AuthGate.open(e.url)
+                signError = "需要完成安全验证"
+            } catch (e: Exception) {
+                signError = e.message?.takeIf { it.isNotBlank() } ?: "签到失败"
+            } finally {
+                signing = false
+            }
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -61,6 +123,11 @@ fun HomeScreen(onOpenUrl: (String) -> Unit) {
         TopBar(
             title = "MineBBS",
             actions = {
+                IconButton(onClick = {
+                    if (!loggedIn) onLogin() else showPicker = true
+                }) {
+                    Icon(Icons.Filled.Add, contentDescription = "发帖")
+                }
                 IconButton(onClick = { onOpenUrl("https://www.minebbs.com/search/") }) {
                     Icon(Icons.Filled.Search, contentDescription = "搜索")
                 }
@@ -68,43 +135,111 @@ fun HomeScreen(onOpenUrl: (String) -> Unit) {
             }
         )
         StateHost(state, onRetry = { refreshToken++ }) { data ->
-            HomeList(data, onOpenUrl)
+            HomeList(
+                data = data,
+                onOpenUrl = onOpenUrl,
+                loggedIn = loggedIn,
+                signing = signing,
+                signError = signError,
+                onSign = { doSign(it) },
+                onLogin = onLogin,
+                onRetrySign = { refreshToken++ }
+            )
         }
+    }
+
+    if (showPicker && homeData != null) {
+        val nodes = homeData.categories.flatMap { c ->
+            c.nodes.filter { !it.isCategory && it.url.contains("/forums/") }.map { c.title to it }
+        }.distinctBy { it.second.url }
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("选择版块发帖") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                    var lastCat: String? = null
+                    nodes.forEach { (cat, node) ->
+                        if (cat != lastCat) {
+                            lastCat = cat
+                            item(key = "h-$cat") {
+                                Text(
+                                    text = cat,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                )
+                            }
+                        }
+                        item(key = "n-${node.url}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showPicker = false
+                                        onCompose(node.url, node.title)
+                                    }
+                                    .padding(vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                NodeIcon(node.icon, 30)
+                                Spacer(Modifier.width(10.dp))
+                                Text(node.title, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPicker = false }) { Text("取消") }
+            }
+        )
     }
 }
 
 @Composable
-private fun HomeList(data: HomeData, onOpenUrl: (String) -> Unit) {
+private fun HomeList(
+    data: HomeData,
+    onOpenUrl: (String) -> Unit,
+    loggedIn: Boolean,
+    signing: Boolean,
+    signError: String?,
+    onSign: (DailySign) -> Unit,
+    onLogin: () -> Unit,
+    onRetrySign: () -> Unit
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
+        data.sign?.let { sign ->
+            item(key = "sign") {
+                SignCard(
+                    sign = sign,
+                    loggedIn = loggedIn,
+                    signing = signing,
+                    error = signError,
+                    onSign = { onSign(sign) },
+                    onLogin = onLogin,
+                    onRetry = onRetrySign
+                )
+            }
+        }
+
         if (data.carousel.isNotEmpty()) {
             item(key = "carousel") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    itemsIndexed(data.carousel, key = { i, c -> "$i|${c.image}" }) { _, c ->
-                        AsyncImage(
-                            model = c.image,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(272.dp)
-                                .height(136.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable(enabled = c.link.isNotBlank()) { onOpenUrl(c.link) }
-                        )
-                    }
-                }
+                HomeCarousel(data.carousel, onOpenUrl)
             }
         }
 
         if (data.featured.isNotEmpty()) {
-            item(key = "featured-title") { SectionTitle("精选内容") }
+            item(key = "featured-title") {
+                SectionTitle(
+                    text = "精选内容",
+                    actionText = if (data.featuredUrl != null) "查看全部" else null,
+                    onAction = data.featuredUrl?.let { url -> { onOpenUrl(url) } }
+                )
+            }
             item(key = "featured-row") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
@@ -136,10 +271,161 @@ private fun HomeList(data: HomeData, onOpenUrl: (String) -> Unit) {
     }
 }
 
+/** 首页「每日签到」卡片：显示今日状态、签到次数、本月奖励，并可直接签到。 */
+@Composable
+private fun SignCard(
+    sign: DailySign,
+    loggedIn: Boolean,
+    signing: Boolean,
+    error: String?,
+    onSign: () -> Unit,
+    onLogin: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val bg = if (sign.signed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(bg, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "每日签到",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val status = when {
+                    sign.signed -> sign.message?.takeIf { it.contains("签到") } ?: "今日已签到"
+                    !loggedIn -> "登录后即可签到领取金粒"
+                    sign.form == null -> sign.message?.takeIf { it.isNotBlank() } ?: "当前没有可用的签到表单"
+                    else -> "签到可领取金粒奖励"
+                }
+                Text(
+                    text = status,
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            when {
+                sign.signed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "✓ 已签到",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                !loggedIn -> Button(onClick = onLogin) { Text("去登录") }
+                sign.form != null -> Button(onClick = onSign, enabled = !signing) {
+                    if (signing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text("立即签到")
+                    }
+                }
+                else -> OutlinedButton(onClick = onRetry) { Text("刷新") }
+            }
+        }
+        val meta = buildList {
+            sign.todayCount?.let { add("今日已有 $it 人签到") }
+            sign.signDays?.let { add("已签到 $it 次") }
+            sign.monthReward?.let { add("本月奖励 $it") }
+        }
+        if (meta.isNotEmpty()) {
+            Text(
+                text = meta.joinToString(" · "),
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+        if (error != null) {
+            Text(
+                text = error,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+/** 首页轮播图：支持左右滑动和自动播放，底部显示页码圆点。 */
+@Composable
+private fun HomeCarousel(items: List<CarouselItem>, onOpenUrl: (String) -> Unit) {
+    val state = rememberPagerState(pageCount = { items.size })
+    if (items.size > 1) {
+        LaunchedEffect(items.size) {
+            while (true) {
+                delay(4500)
+                val next = (state.currentPage + 1) % items.size
+                runCatching { state.animateScrollToPage(next) }
+            }
+        }
+    }
+    Column(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+        HorizontalPager(
+            state = state,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            pageSpacing = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+        ) { page ->
+            val item = items[page]
+            AsyncImage(
+                model = item.image,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(enabled = item.link.isNotBlank()) { onOpenUrl(item.link) }
+            )
+        }
+        if (items.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 7.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.indices.forEach { i ->
+                    Box(
+                        Modifier
+                            .padding(horizontal = 2.5.dp)
+                            .size(if (i == state.currentPage) 7.dp else 5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (i == state.currentPage) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ForumTabScreen(onOpenUrl: (String) -> Unit) {
     var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, reload) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
+    val (state, _) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
     Column(
         Modifier
             .fillMaxSize()
@@ -160,14 +446,30 @@ fun ForumTabScreen(onOpenUrl: (String) -> Unit) {
 }
 
 @Composable
-fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)
-    )
+fun SectionTitle(
+    text: String,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        if (actionText != null && onAction != null) {
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                Text(actionText, fontSize = 12.5.sp)
+            }
+        }
+    }
 }
 
 @Composable
@@ -181,15 +483,31 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
             .clickable { onOpenUrl(item.link) }
             .padding(10.dp)
     ) {
-        Text(
-            text = item.title,
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(verticalAlignment = Alignment.Top) {
+            if (!item.icon.isNullOrBlank()) {
+                val imgShape = if (item.isResource) RoundedCornerShape(7.dp) else CircleShape
+                AsyncImage(
+                    model = item.icon,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(imgShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = item.title,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
         if (item.excerpt.isNotBlank()) {
             Text(
                 text = item.excerpt,
@@ -204,6 +522,7 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
         val meta = listOfNotNull(
             item.author,
             item.date,
+            item.rating?.let { "★ $it" },
             item.replies?.let { "回复 $it" }
         ).joinToString(" · ")
         if (meta.isNotEmpty()) {
@@ -255,80 +574,121 @@ private fun CategoryCard(cat: HomeCategory, onOpenUrl: (String) -> Unit) {
     }
 }
 
+/** 站点版块的 FontAwesome 图标名映射到 emoji，离线也能显示，不需要加载字体。 */
+internal fun nodeEmoji(icon: String?): String {
+    val key = icon?.lowercase().orEmpty()
+    return when {
+        key.contains("newspaper") || key.contains("bullhorn") || key.contains("megaphone") -> "📰"
+        key.contains("comment") || key.contains("chat") || key.contains("message") -> "💬"
+        key.contains("cube") || key.contains("puzzle") || key.contains("plug") -> "🧩"
+        key.contains("gear") || key.contains("cog") || key.contains("wrench") || key.contains("screwdriver") -> "⚙️"
+        key.contains("gamepad") || key.contains("game") -> "🎮"
+        key.contains("cart") || key.contains("shop") || key.contains("store") -> "🛒"
+        key.contains("palette") || key.contains("paint") || key.contains("brush") -> "🎨"
+        key.contains("book") || key.contains("graduation") || key.contains("scroll") -> "📚"
+        key.contains("award") || key.contains("trophy") || key.contains("medal") -> "🏆"
+        key.contains("code") || key.contains("terminal") -> "💻"
+        key.contains("server") || key.contains("database") || key.contains("hdd") -> "🖥️"
+        key.contains("globe") || key.contains("world") || key.contains("map") -> "🌐"
+        key.contains("shield") || key.contains("lock") -> "🛡️"
+        key.contains("star") || key.contains("sparkle") -> "✨"
+        key.contains("heart") -> "❤️"
+        else -> "💠"
+    }
+}
+
+@Composable
+internal fun NodeIcon(icon: String?, size: Int) {
+    Box(
+        modifier = Modifier
+            .size(size.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = nodeEmoji(icon), fontSize = (size * 0.52f).sp, lineHeight = (size * 0.6f).sp)
+    }
+}
+
 @Composable
 fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = node.url.isNotBlank()) { onOpenUrl(node.url) }
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = node.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (!node.stats.isNullOrBlank()) {
-                Spacer(Modifier.width(8.dp))
+        NodeIcon(node.icon, 38)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = node.stats,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        }
-        if (!node.description.isNullOrBlank()) {
-            Text(
-                text = node.description,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
-        if (!node.latestTitle.isNullOrBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 5.dp)
-            ) {
-                if (!node.avatar.isNullOrBlank()) {
-                    AsyncImage(
-                        model = node.avatar,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
-                Text(
-                    text = node.latestTitle,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = node.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!node.stats.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = node.stats,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (!node.description.isNullOrBlank()) {
+                Text(
+                    text = node.description,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
-            val meta = listOfNotNull(node.latestAuthor, node.latestDate).joinToString(" · ")
-            if (meta.isNotEmpty()) {
-                Text(
-                    text = meta,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = if (node.avatar.isNullOrBlank()) 0.dp else 22.dp)
-                )
+            if (!node.latestTitle.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 5.dp)
+                ) {
+                    if (!node.avatar.isNullOrBlank()) {
+                        AsyncImage(
+                            model = node.avatar,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = node.latestTitle,
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                val meta = listOfNotNull(node.latestAuthor, node.latestDate).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = if (node.avatar.isNullOrBlank()) 0.dp else 22.dp)
+                    )
+                }
             }
         }
     }

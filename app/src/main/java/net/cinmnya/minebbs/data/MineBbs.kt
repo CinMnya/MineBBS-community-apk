@@ -398,6 +398,88 @@ object MineBbs {
         return SearchOutcome(true, null, items, resultUrl)
     }
 
+    /** 每日签到：提交首页签到表单。成功后服务端会把首页渲染成已签到状态。 */
+    fun sign(form: SignForm): FormResult {
+        val fields = mutableListOf<Pair<String, String>>()
+        if (form.token.isNotBlank()) fields.add("_xfToken" to form.token)
+        form.hidden.forEach { (k, v) -> if (k != "_xfToken") fields.add(k to v) }
+        val res = submitForm(form.action, fields, "$BASE/")
+        if (res.finalUrl.contains("/login")) return FormResult(false, "请先登录后再签到", null)
+        val err = ForumParser.formError(res.body)
+        val ds = runCatching { ForumParser.parseDailySign(res.body) }.getOrNull()
+        if (ds?.signed == true) return FormResult(true, ds.message ?: "签到成功", null)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.code >= 400) return FormResult(false, "签到失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(false, "签到结果未确认，可以改用应用内网页查看", null, needWeb = true)
+    }
+
+    /** 发送一条新私信。recipients 可以是多个用逗号分隔的用户名。 */
+    fun startConversation(
+        form: ConversationForm,
+        recipients: String,
+        title: String,
+        text: String,
+        markdown: Boolean = true
+    ): FormResult {
+        val to = recipients.trim()
+        if (to.isEmpty()) return FormResult(false, "请填写收件人", null)
+        if (title.trim().isEmpty()) return FormResult(false, "请填写标题", null)
+        if (text.isBlank()) return FormResult(false, "请填写内容", null)
+        val fields = mutableListOf<Pair<String, String>>()
+        if (form.token.isNotBlank()) fields.add("_xfToken" to form.token)
+        form.hidden.forEach { (k, v) -> if (k != "_xfToken") fields.add(k to v) }
+        fields.add(form.recipientsName to to)
+        fields.add(form.titleName to title.trim())
+        fields.add("message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text))
+        val res = submitForm(form.action, fields, "$BASE/direct-messages/add")
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        val path = res.finalUrl.removePrefix(BASE).substringBefore("?").trimEnd('/')
+        val slug = Regex("""^/(?:direct-messages|conversations)/([^/]+)$""").find(path)?.groupValues?.get(1)
+        if (slug != null && slug != "add" && slug != "popup" && slug != "replies") {
+            return FormResult(true, null, "$BASE/direct-messages/$slug/")
+        }
+        if (res.body.contains("data-template=\"conversation_view\"")) {
+            return FormResult(true, null, res.finalUrl)
+        }
+        return FormResult(false, "发送没有成功，可能内容被拦截或需要额外验证，可以改用应用内网页", null, needWeb = true)
+    }
+
+    /** 提交通用原生表单（注册、找回密码等）。values 里 key 是字段名，checkbox 选中时值为 "1"。 */
+    fun submitGenericForm(form: GenericForm, values: Map<String, String>): FormResult {
+        val fields = mutableListOf<Pair<String, String>>()
+        form.hidden.forEach { (k, v) -> fields.add(k to v) }
+        for (f in form.fields) {
+            if (f.type == "checkbox") {
+                if (values[f.name] == "1") {
+                    fields.add(f.name to f.value.ifBlank { "1" })
+                }
+            } else {
+                fields.add(f.name to (values[f.name] ?: f.value))
+            }
+        }
+        val res = submitForm(form.action, fields, form.pageUrl.ifBlank { "$BASE/" })
+        if (res.finalUrl.contains("/login") && !form.action.contains("/login")) {
+            return FormResult(false, "登录已失效，请重新登录", null)
+        }
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+
+        val successText = Regex(
+            """(?:class="[^"]*(?:blockMessage--success|flashMessage--success|alert--success)[^"]*"[^>]*>([^<]{2,200}))|((?:[^<>]{0,30})(?:成功|已发送|已注册|已提交|请查收)(?:[^<>]{0,40}))"""
+        ).find(res.body)?.groupValues?.filter { it.isNotBlank() }?.lastOrNull()
+            ?.let { ForumParser.plainText(it) }
+
+        val sameForm = runCatching { ForumParser.parseGenericForm(res.body, res.finalUrl) }.getOrNull()
+        val stillSame = sameForm != null && sameForm.action == form.action && sameForm.fields.isNotEmpty()
+        if (stillSame && successText == null) {
+            return FormResult(false, sameForm.message ?: "提交没有成功，请检查填写内容", null, needWeb = true)
+        }
+        if (res.code >= 400) return FormResult(false, "提交失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(true, successText ?: "提交成功", res.finalUrl.takeIf { it != form.pageUrl })
+    }
+
     /** 保存账户详情。 */
     fun saveAccountDetails(details: AccountDetails, fields: List<Pair<String, String>>): FormResult {
         val all = mutableListOf("_xfToken" to details.token)
@@ -528,6 +610,35 @@ object DataRepo {
     suspend fun replyConversation(pageUrl: String, form: ReplyForm, text: String, markdown: Boolean = true): FormResult =
         withContext(Dispatchers.IO) {
             MineBbs.replyConversation(pageUrl, form, text, markdown)
+        }
+
+    suspend fun sign(form: SignForm): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.sign(form)
+    }
+
+    suspend fun conversationForm(url: String = "${MineBbs.BASE}/direct-messages/add"): ConversationForm =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseConversationForm(MineBbs.get(url))
+                ?: throw IOException("新建私信页面结构无法识别，可以用应用内网页")
+        }
+
+    suspend fun startConversation(
+        form: ConversationForm,
+        recipients: String,
+        title: String,
+        text: String,
+        markdown: Boolean = true
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.startConversation(form, recipients, title, text, markdown)
+    }
+
+    suspend fun genericForm(url: String): GenericForm = withContext(Dispatchers.IO) {
+        ForumParser.parseGenericForm(MineBbs.get(url), url)
+    }
+
+    suspend fun submitGenericForm(form: GenericForm, values: Map<String, String>): FormResult =
+        withContext(Dispatchers.IO) {
+            MineBbs.submitGenericForm(form, values)
         }
 
     suspend fun search(keywords: String, type: String): SearchOutcome = withContext(Dispatchers.IO) {

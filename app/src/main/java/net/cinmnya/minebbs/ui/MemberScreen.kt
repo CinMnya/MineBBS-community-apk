@@ -48,7 +48,8 @@ fun MemberScreen(
     url: String,
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onOpenWeb: () -> Unit
+    onOpenWeb: () -> Unit,
+    onMessage: (String, String) -> Unit
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
     val (state, _) = rememberLoad(url, refreshToken) { DataRepo.member(url) }
@@ -69,13 +70,17 @@ fun MemberScreen(
             }
         )
         StateHost(state, onRetry = { refreshToken++ }) { m ->
-            MemberContent(m, onOpenUrl)
+            MemberContent(m, onOpenUrl, onMessage)
         }
     }
 }
 
 @Composable
-private fun MemberContent(m: MemberData, onOpenUrl: (String) -> Unit) {
+private fun MemberContent(
+    m: MemberData,
+    onOpenUrl: (String) -> Unit,
+    onMessage: (String, String) -> Unit
+) {
     Column(
         Modifier
             .fillMaxSize()
@@ -165,7 +170,7 @@ private fun MemberContent(m: MemberData, onOpenUrl: (String) -> Unit) {
             }
             if (!m.messageUrl.isNullOrBlank()) {
                 OutlinedButton(
-                    onClick = { onOpenUrl(m.messageUrl) },
+                    onClick = { onMessage(m.messageUrl, m.name) },
                     modifier = Modifier.padding(top = 10.dp)
                 ) { Text("发送私信") }
             }

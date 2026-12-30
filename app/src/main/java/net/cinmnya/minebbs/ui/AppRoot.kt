@@ -46,6 +46,9 @@ sealed interface Route {
     data class Member(val url: String) : Route
     data class SimplePage(val url: String, val title: String) : Route
     data object AccountDetails : Route
+    data class NewConversation(val url: String, val to: String) : Route
+    data class GenericForm(val url: String, val title: String) : Route
+    data class ResourceCategory(val url: String, val title: String) : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -73,6 +76,23 @@ fun AppRoot() {
         val rest = clean.removePrefix(MineBbs.BASE)
         if (rest.startsWith("/login")) {
             stack.add(Route.Login)
+            return
+        }
+        if (Regex("""^/register/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.GenericForm(clean, "注册"))
+            return
+        }
+        if (Regex("""^/(?:lost-password|password-reset)/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.GenericForm(clean, "找回密码"))
+            return
+        }
+        if (rest.startsWith("/direct-messages/add") || rest.startsWith("/conversations/add")) {
+            stack.add(Route.NewConversation(clean, ""))
+            return
+        }
+        val resCat = Regex("""^/resources/categories/([^/?#]+)""").find(rest)
+        if (resCat != null) {
+            stack.add(Route.ResourceCategory(clean, "资源分类"))
             return
         }
         if (Regex("""^/account/account-details/?$""").matches(rest)) {
@@ -195,7 +215,35 @@ fun AppRoot() {
                     url = route.url,
                     onBack = pop,
                     onOpenUrl = ::openUrl,
-                    onOpenWeb = { stack.add(Route.Web(route.url, "会员资料")) }
+                    onOpenWeb = { stack.add(Route.Web(route.url, "会员资料")) },
+                    onMessage = { msgUrl, name -> stack.add(Route.NewConversation(msgUrl, name)) }
+                )
+                is Route.NewConversation -> {
+                    val webUrl = route.url.ifBlank { "${MineBbs.BASE}/direct-messages/add" }
+                    NewConversationScreen(
+                        url = webUrl,
+                        toName = route.to,
+                        onBack = pop,
+                        onOpenWeb = { stack.add(Route.Web(webUrl, "发送私信")) },
+                        onDone = { next ->
+                            pop()
+                            AuthGate.finished.value += 1
+                            if (next.isNotBlank()) stack.add(Route.Conversation(next))
+                        }
+                    )
+                }
+                is Route.GenericForm -> GenericFormScreen(
+                    url = route.url,
+                    fallbackTitle = route.title,
+                    onBack = pop,
+                    onOpenWeb = { stack.add(Route.Web(route.url, route.title)) }
+                )
+                is Route.ResourceCategory -> ResourceCategoryScreen(
+                    url = route.url,
+                    fallbackTitle = route.title,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
                 )
                 is Route.SimplePage -> SimplePageScreen(
                     url = route.url,
@@ -240,7 +288,8 @@ fun AppRoot() {
                         val close = url.contains("/login") || url.contains("/register") ||
                             url.contains("oauth", ignoreCase = true) || url.contains("/connected-accounts")
                         stack.add(Route.Web(url, title, refreshOnExit = false, closeOnLogin = close))
-                    }
+                    },
+                    onOpenForm = { url, title -> stack.add(Route.GenericForm(url, title)) }
                 )
                 is Route.Search -> SearchScreen(
                     onBack = pop,
@@ -307,9 +356,16 @@ fun AppRoot() {
                         .padding(padding)
                 ) {
                     when (tab) {
-                        0 -> HomeScreen(::openUrl)
+                        0 -> HomeScreen(
+                            onOpenUrl = ::openUrl,
+                            onLogin = { stack.add(Route.Login) },
+                            onCompose = { url, title -> stack.add(Route.NewThread(url, title)) }
+                        )
                         1 -> ForumTabScreen(::openUrl)
-                        2 -> ResourcesTabScreen(::openUrl)
+                        2 -> ResourcesTabScreen(
+                            onOpenUrl = ::openUrl,
+                            onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
+                        )
                         3 -> MessagesTabScreen(
                             onOpenUrl = ::openUrl,
                             onLogin = { stack.add(Route.Login) }

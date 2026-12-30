@@ -11,7 +11,10 @@ data class FeaturedItem(
     val excerpt: String,
     val author: String?,
     val date: String?,
-    val replies: String?
+    val replies: String?,
+    val icon: String? = null,
+    val isResource: Boolean = false,
+    val rating: String? = null
 )
 
 data class HomeNode(
@@ -25,7 +28,8 @@ data class HomeNode(
     val latestAuthor: String?,
     val latestDate: String?,
     val avatar: String?,
-    val isCategory: Boolean
+    val isCategory: Boolean,
+    val icon: String? = null
 )
 
 data class HomeCategory(
@@ -62,7 +66,25 @@ data class HomeData(
     val categories: List<HomeCategory>,
     val latestThreads: List<LatestThread>,
     val latestResources: List<LatestResource> = emptyList(),
-    val latestReplies: List<LatestThread> = emptyList()
+    val latestReplies: List<LatestThread> = emptyList(),
+    val sign: DailySign? = null,
+    val featuredUrl: String? = null
+)
+
+/** 首页「每日签到」卡片状态。未签到时 form 是站点给的签到表单；游客或已签到时可能为空。 */
+data class SignForm(
+    val action: String,
+    val token: String,
+    val hidden: Map<String, String> = emptyMap()
+)
+
+data class DailySign(
+    val signed: Boolean,
+    val todayCount: String? = null,
+    val signDays: String? = null,
+    val monthReward: String? = null,
+    val message: String? = null,
+    val form: SignForm? = null
 )
 
 data class ThreadSummary(
@@ -124,9 +146,65 @@ data class ResourceSummary(
     val updated: String?
 )
 
+data class FeaturedResource(
+    val title: String,
+    val url: String,
+    val icon: String?,
+    val blurb: String?,
+    val author: String?,
+    val date: String?,
+    val rating: String?
+)
+
+data class ResourceCategory(
+    val title: String,
+    val url: String,
+    val count: String? = null,
+    val depth: Int = 0
+)
+
 data class ResourceListData(
     val items: List<ResourceSummary>,
-    val nextPageUrl: String?
+    val nextPageUrl: String?,
+    val title: String = "资源",
+    val featured: List<FeaturedResource> = emptyList(),
+    val categories: List<ResourceCategory> = emptyList(),
+    val postUrl: String? = null
+)
+
+/** 新建私信页面的表单。recipientsName / titleName 用站点真实的字段名，避免字段改名后提交失败。 */
+data class ConversationForm(
+    val action: String,
+    val token: String,
+    val hidden: Map<String, String> = emptyMap(),
+    val recipientsName: String = "recipients",
+    val recipientsValue: String = "",
+    val titleName: String = "title",
+    val hasMessageField: Boolean = true
+)
+
+/** 通用原生表单字段，用于注册、找回密码等站点页面。 */
+data class FormField(
+    val name: String,
+    val type: String,
+    val label: String,
+    val value: String = "",
+    val required: Boolean = false,
+    val placeholder: String = "",
+    val options: List<SelectOption> = emptyList()
+)
+
+data class GenericForm(
+    val action: String,
+    val method: String,
+    val title: String,
+    val description: String?,
+    val fields: List<FormField>,
+    val hidden: Map<String, String> = emptyMap(),
+    val submitLabel: String = "提交",
+    val hasCaptcha: Boolean = false,
+    val message: String? = null,
+    val pageUrl: String = ""
 )
 
 data class ResourceField(

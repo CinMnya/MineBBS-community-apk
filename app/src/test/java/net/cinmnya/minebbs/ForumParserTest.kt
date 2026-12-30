@@ -532,4 +532,152 @@ class ForumParserTest {
         assertTrue(p.items.isNotEmpty())
         assertTrue(p.items.any { it.url?.contains("/resources/") == true })
     }
+
+    @Test
+    fun parseHomeSignAndIcons() {
+        val d = ForumParser.parseHome(readSample("11-home.html"))
+        assertTrue("轮播图", d.carousel.size >= 4)
+        assertTrue("精选内容", d.featured.size >= 4)
+        assertEquals("https://www.minebbs.com/featured/", d.featuredUrl)
+        val res = d.featured.firstOrNull { it.isResource }
+        assertNotNull("应有推荐资源", res)
+        assertNotNull("推荐资源应有图标", res?.icon)
+        assertTrue(d.featured.any { it.icon != null })
+        val news = d.categories.first().nodes.first()
+        assertEquals("newspaper", news.icon)
+
+        val sign = d.sign
+        assertNotNull(sign)
+        assertTrue("样本是已签到状态", sign!!.signed)
+        assertEquals("433", sign.todayCount)
+        assertEquals("9", sign.signDays)
+        assertEquals("450.00金粒", sign.monthReward)
+        assertNull(sign.form)
+    }
+
+    @Test
+    fun parseDailySignUnsignedForm() {
+        val html = """
+            <html><body>
+            <div class="block" data-widget-key="daily_sign">
+              <div class="mjc-main-card">
+                <h3 class="block-header">每日签到</h3>
+                <div class="mjc-signin-status">
+                  <div class="mjc-signin-prompt">
+                    <p class="mjc-main-message">签到领取金粒</p>
+                    <form class="mjc-signin-form" action="/mjc-clock-in/" method="post">
+                      <input type="hidden" name="_xfToken" value="tok123">
+                      <input type="hidden" name="_xfRedirect" value="/">
+                      <button type="submit"><span class="button-text">立即签到</span></button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+              <div class="mjc-stat-card"><ul class="mjc-stat-list">
+                <li><span class="mjc-stat-label">签到次数</span><span class="mjc-stat-value">3</span></li>
+                <li><span class="mjc-stat-label">本月奖励</span><span class="mjc-stat-value">150.00金粒</span></li>
+              </ul></div>
+            </div></body></html>
+        """.trimIndent()
+        val sign = ForumParser.parseDailySign(html)
+        assertNotNull(sign)
+        assertFalse(sign!!.signed)
+        assertEquals("https://www.minebbs.com/mjc-clock-in/", sign.form?.action)
+        assertEquals("tok123", sign.form?.token)
+        assertEquals("/", sign.form?.hidden?.get("_xfRedirect"))
+        assertEquals("3", sign.signDays)
+        assertEquals("150.00金粒", sign.monthReward)
+    }
+
+    @Test
+    fun parseResourceListFeaturedAndCategories() {
+        val d = ForumParser.parseResourceList(readSample("01-resources-resources.html"))
+        assertEquals("资源", d.title)
+        assertTrue("推荐资源", d.featured.size >= 2)
+        assertTrue(d.featured.any { it.title.contains("LeviLamina") })
+        assertNotNull(d.featured.first().icon)
+        assertTrue("分类", d.categories.size >= 3)
+        assertTrue(d.categories.any { it.url.contains("/resources/categories/") })
+        assertTrue(d.categories.any { it.count != null })
+        assertTrue(d.categories.any { it.depth >= 1 })
+        assertEquals("https://www.minebbs.com/resources/add", d.postUrl)
+    }
+
+    @Test
+    fun parseConversationFormSample() {
+        val html = """
+            <html data-template="conversation_add"><body>
+            <form action="/direct-messages/add" method="post">
+              <input type="hidden" name="_xfToken" value="conv-token">
+              <input type="hidden" name="attachment_hash" value="hash">
+              <input type="text" name="recipients" value="chenchenmiaomiao">
+              <input type="text" name="title">
+              <textarea name="message_html" class="input"></textarea>
+              <button type="submit">发送</button>
+            </form></body></html>
+        """.trimIndent()
+        val f = ForumParser.parseConversationForm(html)
+        assertNotNull(f)
+        assertEquals("https://www.minebbs.com/direct-messages/add", f!!.action)
+        assertEquals("conv-token", f.token)
+        assertEquals("recipients", f.recipientsName)
+        assertEquals("chenchenmiaomiao", f.recipientsValue)
+        assertEquals("title", f.titleName)
+        assertEquals("hash", f.hidden["attachment_hash"])
+        assertTrue(f.hasMessageField)
+        assertNull(ForumParser.parseConversationForm("<html><body><form action='/login/login/'></form></body></html>"))
+    }
+
+    @Test
+    fun parseGenericRegisterAndLostPasswordForm() {
+        val register = """
+            <html data-template="register"><body>
+            <h1 class="p-title-value">注册</h1>
+            <div class="p-description">欢迎加入 MineBBS</div>
+            <form action="/register/register" method="post">
+              <input type="hidden" name="_xfToken" value="reg-token">
+              <div class="formRow"><label class="formRow-label">用户名</label>
+                <input type="text" name="username" required></div>
+              <div class="formRow"><label class="formRow-label">邮箱</label>
+                <input type="email" name="email" required></div>
+              <div class="formRow"><label class="formRow-label">密码</label>
+                <input type="password" name="password"></div>
+              <div class="formRow"><input type="checkbox" name="accept" value="1">
+                <label>我同意用户协议和隐私政策</label></div>
+              <button type="submit"><span>注册</span></button>
+            </form></body></html>
+        """.trimIndent()
+        val f = ForumParser.parseGenericForm(register, "https://www.minebbs.com/register/")
+        assertEquals("https://www.minebbs.com/register/register", f.action)
+        assertEquals("注册", f.title)
+        assertEquals("欢迎加入 MineBBS", f.description)
+        assertEquals("reg-token", f.hidden["_xfToken"])
+        assertFalse(f.hasCaptcha)
+        assertEquals(listOf("text", "email", "password", "checkbox"), f.fields.map { it.type })
+        assertEquals(listOf("用户名", "邮箱", "密码"), f.fields.take(3).map { it.label })
+        assertTrue(f.fields[0].required)
+        assertEquals("注册", f.submitLabel)
+        assertFalse(f.fields[3].label.isBlank())
+
+        val captcha = register.replace("</form>", "<div class=\"cf-turnstile\"></div></form>")
+        assertTrue(ForumParser.parseGenericForm(captcha, "https://www.minebbs.com/register/").hasCaptcha)
+
+        val lost = """
+            <html data-template="lost_password"><body>
+            <h1 class="p-title-value">找回密码</h1>
+            <form action="/lost-password/" method="post">
+              <input type="hidden" name="_xfToken" value="lp-token">
+              <dl class="formRow"><dt><label class="formRow-label">你的邮箱</label></dt>
+                <dd><input type="email" name="email" required></dd></dl>
+              <div class="blockMessage--error">请输入有效的邮箱地址。</div>
+              <button type="submit">发送重置密码邮件</button>
+            </form></body></html>
+        """.trimIndent()
+        val lp = ForumParser.parseGenericForm(lost, "https://www.minebbs.com/lost-password/")
+        assertEquals("https://www.minebbs.com/lost-password/", lp.action)
+        assertEquals(1, lp.fields.size)
+        assertEquals("你的邮箱", lp.fields[0].label)
+        assertEquals("发送重置密码邮件", lp.submitLabel)
+        assertEquals("请输入有效的邮箱地址。", lp.message)
+    }
 }

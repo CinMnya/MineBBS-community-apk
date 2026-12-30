@@ -62,7 +62,8 @@ private val DEFAULT_PROVIDERS = listOf(
 fun LoginScreen(
     onBack: () -> Unit,
     onDone: () -> Unit,
-    onOpenWeb: (String, String) -> Unit
+    onOpenWeb: (String, String) -> Unit,
+    onOpenForm: (String, String) -> Unit = { url, title -> onOpenWeb(url, title) }
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
     val (state, _) = rememberLoad("login", refreshToken) { DataRepo.loginForm() }
@@ -160,7 +161,7 @@ fun LoginScreen(
                     ) {
                         resetLinks.forEach { link ->
                             TextButton(
-                                onClick = { onOpenWeb(link.url, link.label) },
+                                onClick = { onOpenForm(link.url, link.label) },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(link.label, fontSize = 12.5.sp)
@@ -256,7 +257,7 @@ fun LoginScreen(
                             fontSize = 13.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        TextButton(onClick = { onOpenWeb(registerUrl, "注册") }) {
+                        TextButton(onClick = { onOpenForm(registerUrl, "注册") }) {
                             Text("立即注册", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -306,7 +307,7 @@ fun LoginScreen(
                         }
                     }
                     Text(
-                        text = "第三方登录在应用内网页完成，成功后会自动返回。",
+                        text = "第三方登录会打开对应平台的授权网页，授权完成后自动返回。",
                         fontSize = 11.5.sp,
                         lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

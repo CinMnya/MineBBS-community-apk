@@ -12,15 +12,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -47,16 +55,28 @@ import kotlinx.coroutines.launch
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
+import net.cinmnya.minebbs.data.FeaturedResource
+import net.cinmnya.minebbs.data.MineBbs
+import net.cinmnya.minebbs.data.ResourceCategory
 import net.cinmnya.minebbs.data.ResourceData
+import net.cinmnya.minebbs.data.ResourceListData
 import net.cinmnya.minebbs.data.ResourceSummary
 
+/** 资源列表：推荐资源轮播、分类入口、资源条目和翻页。url 为空时使用资源首页。 */
 @Composable
-fun ResourcesTabScreen(onOpenUrl: (String) -> Unit) {
+private fun ResourceListPage(
+    url: String,
+    onOpenUrl: (String) -> Unit,
+    onOpenWeb: (String, String) -> Unit,
+    showChrome: Boolean
+) {
     var items by remember { mutableStateOf<List<ResourceSummary>>(emptyList()) }
+    var data by remember { mutableStateOf<ResourceListData?>(null) }
     var nextUrl by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showCategories by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
     val gate = AuthGate.finished.value
     val scope = rememberCoroutineScope()
@@ -67,7 +87,8 @@ fun ResourcesTabScreen(onOpenUrl: (String) -> Unit) {
         items = emptyList()
         nextUrl = null
         try {
-            val d = DataRepo.resources()
+            val d = DataRepo.resources(url)
+            data = d
             items = d.items
             nextUrl = d.nextPageUrl
         } catch (e: ChallengeRequired) {
@@ -97,35 +118,69 @@ fun ResourcesTabScreen(onOpenUrl: (String) -> Unit) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        TopBar(title = "资源", actions = { RefreshAction { reloadTick++ } })
-        when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null -> Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.size(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { reloadTick++ }) { Text("重试") }
-                        TextButton(onClick = { AuthGate.open() }) { Text("去验证") }
-                    }
+    when {
+        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        error != null && items.isEmpty() -> Box(
+            Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(error ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.size(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { reloadTick++ }) { Text("重试") }
+                    TextButton(onClick = { AuthGate.open() }) { Text("去验证") }
                 }
             }
-            else -> LazyColumn(
+        }
+        else -> {
+            val d = data
+            LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
+                if (showChrome && d != null && d.featured.isNotEmpty()) {
+                    item(key = "featured-title") { SectionTitle("推荐资源") }
+                    item(key = "featured-row") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(d.featured, key = { i, f -> "$i|${f.url}" }) { _, f ->
+                                FeaturedResourceCard(f, onOpenUrl)
+                            }
+                        }
+                    }
+                }
+                if (showChrome && d != null && d.categories.isNotEmpty()) {
+                    item(key = "toolbar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { showCategories = true },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("分类", fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "共 ${d.items.size} 个资源",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
                     ResourceRow(r, onOpenUrl)
                     RowDivider()
@@ -157,12 +212,204 @@ fun ResourcesTabScreen(onOpenUrl: (String) -> Unit) {
                     }
                 }
             }
+
+            if (showCategories && d != null) {
+                AlertDialog(
+                    onDismissRequest = { showCategories = false },
+                    title = { Text("资源分类") },
+                    text = {
+                        LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                            itemsIndexed(d.categories, key = { i, c -> "$i|${c.url}" }) { _, c ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showCategories = false
+                                            onOpenUrl(c.url)
+                                        }
+                                        .padding(start = (c.depth * 14).dp, top = 9.dp, bottom = 9.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (c.depth == 0) c.title else "· ${c.title}",
+                                        fontSize = if (c.depth == 0) 14.sp else 13.sp,
+                                        fontWeight = if (c.depth == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!c.count.isNullOrBlank()) {
+                                        Text(
+                                            text = c.count,
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showCategories = false }) { Text("关闭") }
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
+fun ResourcesTabScreen(
+    onOpenUrl: (String) -> Unit,
+    onOpenWeb: (String, String) -> Unit = { _, _ -> }
+) {
+    var refreshToken by remember { mutableIntStateOf(0) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        TopBar(
+            title = "资源",
+            actions = {
+                IconButton(onClick = { onOpenWeb("${MineBbs.BASE}/resources/add", "发布资源") }) {
+                    Icon(Icons.Filled.Add, contentDescription = "发布资源")
+                }
+                RefreshAction { refreshToken++ }
+            }
+        )
+        androidx.compose.runtime.key(refreshToken) {
+            ResourceListPage(
+                url = "${MineBbs.BASE}/resources/",
+                onOpenUrl = onOpenUrl,
+                onOpenWeb = onOpenWeb,
+                showChrome = true
+            )
+        }
+    }
+}
+
+/** 资源分类页：分类下的资源列表，原生显示。 */
+@Composable
+fun ResourceCategoryScreen(
+    url: String,
+    fallbackTitle: String,
+    onBack: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onOpenWeb: (String, String) -> Unit
+) {
+    var refreshToken by remember { mutableIntStateOf(0) }
+    val (state, _) = rememberLoad(url, refreshToken) { DataRepo.resources(url) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+    ) {
+        val title = (state as? LoadState.Ok)?.value?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle
+        TopBar(
+            title = title,
+            onBack = onBack,
+            actions = { RefreshAction { refreshToken++ } }
+        )
+        StateHost(state, onRetry = { refreshToken++ }) { d ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                itemsIndexed(d.items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
+                    ResourceRow(r, onOpenUrl)
+                    RowDivider()
+                }
+                item(key = "more") {
+                    if (d.items.isEmpty()) {
+                        Text(
+                            text = "这个分类下暂时没有资源",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 30.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    } else if (d.nextPageUrl != null) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TextButton(onClick = { onOpenWeb(d.nextPageUrl, title) }) { Text("加载下一页") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedResourceCard(f: FeaturedResource, onOpenUrl: (String) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+        modifier = Modifier
+            .width(258.dp)
+            .background(MaterialTheme.colorScheme.surface, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable { onOpenUrl(f.url) }
+            .padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = f.icon,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(
+                text = f.title,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (!f.blurb.isNullOrBlank()) {
+            Text(
+                text = f.blurb,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 5.dp)
+            )
+        }
+        val meta = listOfNotNull(
+            f.author,
+            f.date?.let { "更新于 $it" },
+            f.rating?.let { "★ $it" }
+        ).joinToString(" · ")
+        if (meta.isNotEmpty()) {
+            Text(
+                text = meta,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()

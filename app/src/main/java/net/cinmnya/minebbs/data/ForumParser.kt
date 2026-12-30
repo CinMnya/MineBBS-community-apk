@@ -15,6 +15,9 @@ object ForumParser {
 
     fun isForumPage(html: String): Boolean = html.contains("data-template")
 
+    /** 把一小段 HTML 转成纯文本。 */
+    fun plainText(html: String?): String = cleanText(Jsoup.parse(html.orEmpty()).text())
+
     private fun cleanText(s: String?): String =
         (s ?: "").replace(Regex("\\s+"), " ").trim()
 
@@ -84,7 +87,10 @@ object ForumParser {
         val carousel = doc.select("[data-widget-key=forum_slide] .swiper-slide").mapNotNull { slide ->
             val a = slide.select("a").firstOrNull { it.selectFirst("img") != null } ?: return@mapNotNull null
             val img = a.selectFirst("img") ?: return@mapNotNull null
-            val src = abs(img.attr("src"), BASE) ?: return@mapNotNull null
+            val rawSrc = listOf(img.attr("data-src"), img.attr("src"))
+                .firstOrNull { it.isNotBlank() && !it.startsWith("data:") }
+                ?: return@mapNotNull null
+            val src = abs(rawSrc, BASE) ?: return@mapNotNull null
             CarouselItem(image = src, link = abs(a.attr("href"), BASE).orEmpty())
         }.distinctBy { it.image }
 
@@ -95,13 +101,19 @@ object ForumParser {
             val timeText = minor?.selectFirst("time")?.text()?.let { cleanText(it) }
             val reply = parts.firstOrNull { it.startsWith("回复") }
                 ?.replace(Regex("回复[:：]\\s*"), "")?.trim()
+            val link = abs(a.attr("href"), BASE).orEmpty()
+            val rating = item.selectFirst(".ratingStars")?.attr("title")
+                ?.replace("星", "")?.trim()?.takeIf { it.isNotEmpty() && it != "0.00" && it != "0" }
             FeaturedItem(
                 title = cleanText(a.text()),
-                link = abs(a.attr("href"), BASE).orEmpty(),
+                link = link,
                 excerpt = cleanText(item.selectFirst(".contentRow-lesser")?.text().orEmpty()).take(120),
                 author = minor?.selectFirst(".username")?.text()?.let { cleanText(it) },
                 date = timeText,
-                replies = reply
+                replies = reply,
+                icon = abs(item.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                isResource = link.contains("/resources/"),
+                rating = rating
             )
         }
 
@@ -116,6 +128,10 @@ object ForumParser {
                 val stats = node.selectFirst(".node-stats")?.let { s ->
                     s.select("dl").joinToString(" · ") { dl -> cleanText(dl.text()) }.ifEmpty { null }
                 }
+                val iconClass = node.selectFirst(".node-icon i")?.className().orEmpty()
+                val faIcon = Regex("""(?:^|\s)fa-([a-z][a-z0-9-]*)""").findAll(iconClass)
+                    .map { it.groupValues[1] }
+                    .firstOrNull { it !in setOf("xf", "solid", "regular", "light", "thin", "duotone") }
                 HomeNode(
                     id = "cat-$idx-" + cleanText(titleEl.text()) + "-" + titleEl.attr("href"),
                     title = cleanText(titleEl.text()),
@@ -129,7 +145,8 @@ object ForumParser {
                     latestAuthor = extra?.selectFirst(".username")?.text()?.let { cleanText(it) },
                     latestDate = extra?.selectFirst("time")?.text()?.let { cleanText(it) },
                     avatar = abs(extra?.selectFirst("img")?.attr("src"), BASE),
-                    isCategory = node.hasClass("node--category")
+                    isCategory = node.hasClass("node--category"),
+                    icon = faIcon
                 )
             }
             HomeCategory(id = "cat-$idx", title = title, description = desc, nodes = nodes)
@@ -202,13 +219,68 @@ object ForumParser {
             )
         }
 
+        val featuredUrl = abs(
+            doc.selectFirst("[data-widget-key=featured_content] .carousel-footer a[href]")?.attr("href"),
+            BASE
+        )
+
         return HomeData(
             carousel = carousel,
             featured = featured,
             categories = categories,
             latestThreads = latest,
             latestResources = latestResources,
-            latestReplies = latestReplies
+            latestReplies = latestReplies,
+            sign = parseDailySign(html),
+            featuredUrl = featuredUrl
+        )
+    }
+
+    /** 解析首页的「每日签到」组件（站点的 mjc 签到插件）。找不到组件时返回 null。 */
+    fun parseDailySign(html: String): DailySign? {
+        val doc = Jsoup.parse(html, BASE)
+        val widget = doc.selectFirst("[data-widget-key=daily_sign]") ?: return null
+        val text = cleanText(widget.text())
+        val formEl = widget.selectFirst("form.mjc-signin-form")
+            ?: widget.selectFirst("form.mjc-clock-form")
+            ?: widget.selectFirst("form")
+        val signed = widget.selectFirst(".mjc-signed-message") != null ||
+            text.contains("签到已完成") || text.contains("今日已签到") || text.contains("今日签到完成") ||
+            (text.contains("已签到") && formEl == null)
+        val todayCount = widget.selectFirst(".mjc-sub-message")?.text()?.let { s ->
+            Regex("""(\d+)""").find(s)?.groupValues?.get(1)
+        }
+        var signDays: String? = null
+        var monthReward: String? = null
+        widget.select(".mjc-stat-list li").forEach { li ->
+            val label = cleanText(li.selectFirst(".mjc-stat-label")?.text())
+            val value = cleanText(li.selectFirst(".mjc-stat-value")?.text())
+            if (label.contains("签到次数") || label.contains("累计")) signDays = value
+            if (label.contains("本月") || label.contains("奖励")) monthReward = value
+        }
+        val form = formEl?.let { f ->
+            val inputs = f.select("input[name]")
+            val hidden = linkedMapOf<String, String>()
+            inputs.filter { it.attr("type").equals("hidden", true) }.forEach { inp ->
+                val n = inp.attr("name")
+                if (n.isNotBlank()) hidden[n] = inp.attr("value")
+            }
+            val token = hidden["_xfToken"] ?: f.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+            hidden.remove("_xfToken")
+            val action = abs(f.attr("action").ifBlank { "/" }, BASE) ?: "$BASE/"
+            SignForm(action = action, token = token, hidden = hidden)
+        }
+        val message = cleanText(
+            widget.selectFirst(".mjc-main-message")?.text()
+                ?: widget.selectFirst(".mjc-signin-prompt")?.text().orEmpty()
+        ).takeIf { it.isNotEmpty() }
+        return DailySign(
+            signed = signed,
+            todayCount = todayCount,
+            signDays = signDays,
+            monthReward = monthReward,
+            message = message,
+            form = if (signed) null else form
         )
     }
 
@@ -388,9 +460,49 @@ object ForumParser {
                 updated = item.selectFirst(".structItem-metaItem--lastUpdate time")?.text()?.let { cleanText(it) }
             )
         }
+        val featured = doc.select("[data-widget-key=xfrm_list_featured_resources] .carousel-item").mapNotNull { item ->
+            val a = item.selectFirst(".contentRow-title a") ?: return@mapNotNull null
+            val url = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val rating = item.selectFirst(".ratingStars")?.attr("title")
+                ?.replace("星", "")?.trim()?.takeIf { it.isNotEmpty() && it != "0.00" && it != "0" }
+            FeaturedResource(
+                title = cleanText(a.text()),
+                url = url,
+                icon = abs(item.selectFirst(".contentRow-figure img")?.attr("src"), BASE),
+                blurb = item.selectFirst(".contentRow-lesser")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
+                author = item.selectFirst(".contentRow-minor .username")?.text()?.let { cleanText(it) },
+                date = item.selectFirst("time")?.text()?.let { cleanText(it) },
+                rating = rating
+            )
+        }.distinctBy { it.url }
+
+        val categories = doc.select(".categoryList-link[href]").mapNotNull { a ->
+            val url = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            val row = a.parent()
+            val count = row?.selectFirst(".categoryList-label")?.text()?.let { cleanText(it) }
+                ?.takeIf { it.isNotEmpty() }
+            val depth = (a.parents().count { it.hasClass("categoryList") } - 1).coerceAtLeast(0)
+            ResourceCategory(
+                title = cleanText(a.text()),
+                url = url,
+                count = count,
+                depth = depth
+            )
+        }.distinctBy { it.url }
+
+        val postUrl = abs(
+            doc.selectFirst(".p-title-pageAction a[href*='/resources/add']")?.attr("href")
+                ?: doc.selectFirst("a[href='/resources/add']")?.attr("href"),
+            BASE
+        )
+
         return ResourceListData(
             items = items,
-            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) },
+            title = cleanText(doc.selectFirst(".p-title-value")?.text()).ifEmpty { "资源" },
+            featured = featured,
+            categories = categories,
+            postUrl = postUrl
         )
     }
 
@@ -1142,6 +1254,201 @@ object ForumParser {
             website = input("profile[website]")?.attr("value").orEmpty(),
             about = input("about")?.text()?.let { cleanText(it) }.orEmpty(),
             customFields = customFields
+        )
+    }
+
+    // ------------------------------------------------------------------ 新建私信
+
+    /** 解析新建私信页面（/direct-messages/add）的表单。找不到时返回 null。 */
+    fun parseConversationForm(html: String): ConversationForm? {
+        val doc = Jsoup.parse(html, BASE)
+        val form = doc.select("form").firstOrNull { f ->
+            val action = f.attr("action")
+            action.contains("direct-messages/add") || action.contains("conversation/add") ||
+                f.selectFirst("input[name=recipients], input[name^=recipients], input[name=to]") != null
+        } ?: return null
+        if (form.attr("action").contains("/login")) return null
+        val inputs = form.select("input[name]")
+        val recipientsEl = inputs.firstOrNull {
+            it.attr("name").startsWith("recipients") && !it.attr("type").equals("hidden", true)
+        } ?: inputs.firstOrNull { it.attr("name") == "to" }
+        val titleEl = inputs.firstOrNull { it.attr("name") == "title" }
+        val hidden = linkedMapOf<String, String>()
+        inputs.filter { it.attr("type").equals("hidden", true) }.forEach { inp ->
+            val n = inp.attr("name")
+            if (n.isNotBlank()) hidden[n] = inp.attr("value")
+        }
+        val token = hidden["_xfToken"].orEmpty()
+        hidden.remove("_xfToken")
+        val hasMessage = form.selectFirst("textarea[name*=message], textarea[name=message_html], .fr-element, [contenteditable=true], .js-editor") != null
+        return ConversationForm(
+            action = abs(form.attr("action").ifBlank { "/direct-messages/add" }, BASE) ?: "$BASE/direct-messages/add",
+            token = token,
+            hidden = hidden,
+            recipientsName = recipientsEl?.attr("name")?.takeIf { it.isNotBlank() } ?: "recipients",
+            recipientsValue = recipientsEl?.attr("value").orEmpty(),
+            titleName = titleEl?.attr("name")?.takeIf { it.isNotBlank() } ?: "title",
+            hasMessageField = hasMessage
+        )
+    }
+
+    // ------------------------------------------------------------------ 通用表单（注册 / 找回密码）
+
+    private const val CAPTCHA_SELECTOR =
+        ".captcha, [data-xf-init*=captcha], .g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*=captcha], iframe[src*=turnstile], .turnstile"
+
+    /** 解析 XenForo 通用表单页（注册、找回密码、短信重置等），供原生表单页使用。 */
+    fun parseGenericForm(html: String, pageUrl: String): GenericForm {
+        val doc = Jsoup.parse(html, BASE)
+        val title = cleanText(
+            doc.selectFirst(".p-title-value")?.text()
+                ?: doc.selectFirst(".p-body-header h1")?.text()
+                ?: doc.title().substringBefore(" | ")
+        ).ifEmpty { "表单" }
+        val description = doc.selectFirst(".p-description")?.text()?.let { cleanText(it) }
+            ?.takeIf { it.isNotEmpty() }
+
+        fun score(form: Element): Int {
+            val action = form.attr("action")
+            if (action.contains("/login") || action.contains("search")) return -100
+            var s = 0
+            if (action.contains("register")) s += 6
+            if (action.contains("lost-password") || action.contains("password")) s += 6
+            if (form.attr("method").equals("post", true)) s += 2
+            if (form.selectFirst("input[type=password], input[name=password]") != null) s += 3
+            if (form.selectFirst("input[type=email], input[name=email]") != null) s += 2
+            if (form.selectFirst("input[name], textarea[name], select[name]") == null) s -= 10
+            return s
+        }
+        val form = doc.select("form").maxByOrNull { score(it) }?.takeIf { score(it) > 0 }
+            ?: throw ParseError("页面中没有可以填写的表单")
+
+        val action = abs(form.attr("action").ifBlank { pageUrl }, BASE) ?: pageUrl
+        val hasCaptcha = form.selectFirst(CAPTCHA_SELECTOR) != null
+        val controls = form.select("input[name], textarea[name], select[name]")
+        val fields = mutableListOf<FormField>()
+        val hidden = linkedMapOf<String, String>()
+        val seen = mutableSetOf<String>()
+
+        fun nearestRow(el: Element): Element? {
+            var p: Element? = el
+            while (p != null && p != form) {
+                if (p.tagName() == "dl" && p.hasClass("formRow")) return p
+                if (p.hasClass("formRow")) return p
+                p = p.parent()
+            }
+            return null
+        }
+
+        for (el in controls) {
+            val name = el.attr("name")
+            if (name.isBlank()) continue
+            val tag = el.tagName()
+            val rawType = if (tag == "input") el.attr("type").ifBlank { "text" }.lowercase() else tag
+            if (rawType in setOf("hidden", "submit", "button", "reset", "image", "file")) {
+                if (rawType == "hidden") hidden[name] = el.attr("value")
+                continue
+            }
+            if (rawType == "checkbox" && name == "_xfToken") continue
+            if (!seen.add(name)) continue
+            val row = nearestRow(el)
+            val labelText = cleanText(
+                row?.selectFirst("label.formRow-label, dt, .formRow-label")?.text()
+                    ?: el.attr("aria-label").ifBlank { el.attr("placeholder") }
+            )
+            val labelFor = el.id().takeIf { it.isNotBlank() }?.let { id ->
+                form.selectFirst("label[for=$id]")?.let { cleanText(it.text()) }
+            }
+            val label = listOfNotNull(labelFor, labelText, el.attr("placeholder")).firstOrNull { it.isNotBlank() }
+                ?: name.removePrefix("custom_fields[").removeSuffix("]")
+            val required = el.hasAttr("required") || el.attr("aria-required") == "true"
+            val placeholder = el.attr("placeholder").ifBlank {
+                row?.selectFirst(".formRow-explain")?.text()?.let { cleanText(it) }?.take(40).orEmpty()
+            }
+
+            when (rawType) {
+                "textarea" -> fields.add(
+                    FormField(
+                        name = name,
+                        type = "textarea",
+                        label = label,
+                        value = el.text(),
+                        required = required,
+                        placeholder = placeholder
+                    )
+                )
+                "select" -> {
+                    val options = el.select("option").mapNotNull { o ->
+                        val v = o.attr("value")
+                        SelectOption(v, cleanText(o.text()).ifEmpty { v })
+                    }.filter { it.value.isNotEmpty() }
+                    val selected = el.selectFirst("option[selected]")?.attr("value")
+                        ?: options.firstOrNull()?.value.orEmpty()
+                    fields.add(
+                        FormField(
+                            name = name,
+                            type = "select",
+                            label = label,
+                            value = selected,
+                            required = required,
+                            options = options
+                        )
+                    )
+                }
+                "checkbox" -> {
+                    val ownLabel = el.parent()?.takeIf { it.tagName() == "label" }?.let { l ->
+                        cleanText(l.clone().apply { select("input").remove() }.text())
+                    }
+                    fields.add(
+                        FormField(
+                            name = name,
+                            type = "checkbox",
+                            label = ownLabel?.takeIf { it.isNotBlank() } ?: label,
+                            value = el.attr("value").ifEmpty { "1" },
+                            required = required
+                        )
+                    )
+                }
+                else -> {
+                    val type = when (rawType) {
+                        "email", "password", "tel", "number", "url", "date", "search" -> rawType
+                        else -> "text"
+                    }
+                    fields.add(
+                        FormField(
+                            name = name,
+                            type = type,
+                            label = label,
+                            value = el.attr("value"),
+                            required = required,
+                            placeholder = placeholder
+                        )
+                    )
+                }
+            }
+        }
+
+        val submitLabel = cleanText(
+            form.selectFirst("button[type=submit], input[type=submit], button:not([type])")?.let { b ->
+                if (b.tagName() == "input") b.attr("value") else b.text()
+            }.orEmpty()
+        ).ifEmpty { "提交" }
+
+        val message = cleanText(
+            doc.selectFirst(".blockMessage--error, .blockMessage--success, .formRow-error, .alert--error, .flashMessage--error, .blockMessage")?.text().orEmpty()
+        ).takeIf { it.isNotEmpty() }
+
+        return GenericForm(
+            action = action,
+            method = form.attr("method").ifBlank { "post" }.lowercase(),
+            title = title,
+            description = description,
+            fields = fields,
+            hidden = hidden,
+            submitLabel = submitLabel,
+            hasCaptcha = hasCaptcha,
+            message = message,
+            pageUrl = pageUrl
         )
     }
 
