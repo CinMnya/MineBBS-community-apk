@@ -26,6 +26,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -256,6 +257,40 @@ private fun GenericFormContent(
                         error = null
                     }
                 )
+                "radio" -> Column(Modifier.padding(bottom = 10.dp)) {
+                    Text(
+                        text = f.label + if (f.required) " *" else "",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    f.options.forEach { opt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    values[f.name] = opt.value
+                                    error = null
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = values[f.name] == opt.value,
+                                onClick = {
+                                    values[f.name] = opt.value
+                                    error = null
+                                }
+                            )
+                            Text(
+                                text = opt.label,
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
                 else -> {
                     val isPassword = f.type == "password"
                     val keyboardType = when (f.type) {

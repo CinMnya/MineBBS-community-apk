@@ -362,6 +362,27 @@ fun MeTabScreen(
                             EntryRow("我的资料", "查看个人主页与发帖记录") { onOpenUrl(profileUrl) }
                             RowDivider()
                         }
+                        if (info.isModerator) {
+                            EntryRow(
+                                title = "版主面板",
+                                subtitle = "仪表盘、用户数据与版主日志"
+                            ) {
+                                onOpenUrl(info.moderatorPanelUrl ?: "${MineBbs.BASE}/moderatorpanel/")
+                            }
+                            RowDivider()
+                            val queueSub = if (info.approvalQueueCount > 0) {
+                                "当前有 ${info.approvalQueueCount} 项待审批"
+                            } else {
+                                "审核待批准的主题、回复与资源"
+                            }
+                            EntryRow(
+                                title = if (info.approvalQueueCount > 0) "审批队列（${info.approvalQueueCount}）" else "审批队列",
+                                subtitle = queueSub
+                            ) {
+                                onOpenUrl(info.approvalQueueUrl ?: "${MineBbs.BASE}/approval-queue/")
+                            }
+                            RowDivider()
+                        }
                         EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
                         RowDivider()
                         EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }

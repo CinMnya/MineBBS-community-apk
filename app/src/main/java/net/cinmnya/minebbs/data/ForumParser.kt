@@ -404,6 +404,17 @@ object ForumParser {
                 val t = cleanText(bar.text())
                 if (t.isEmpty()) null else t.take(80)
             }
+            val postModActions = item.select(".actionBar-set--internal a.actionBar-action--menuItem[href]").mapNotNull { a ->
+                val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+                val label = cleanText(a.text())
+                if (label.isEmpty()) return@mapNotNull null
+                ModAction(
+                    label = label,
+                    url = href,
+                    isSwitch = a.attr("data-xf-click") == "switch",
+                    isOverlay = a.attr("data-xf-click") == "overlay"
+                )
+            }.distinctBy { it.url }
             Post(
                 id = item.attr("data-content").ifBlank { item.id() },
                 author = cleanText(author),
@@ -413,7 +424,8 @@ object ForumParser {
                 floor = floor,
                 bodyHtml = cleanBody(wrapper, BASE),
                 reactions = reactions,
-                isStarter = item.hasClass("message-threadStarterPost")
+                isStarter = item.hasClass("message-threadStarterPost"),
+                modActions = postModActions
             )
         }
         if (posts.isEmpty()) {
@@ -421,6 +433,10 @@ object ForumParser {
         }
         val id = doc.selectFirst("html")?.attr("data-content-key")?.substringAfterLast("-") ?: ""
         val starter = posts.firstOrNull { it.isStarter } ?: posts.first()
+        val threadModActions = parseThreadModActions(doc)
+        val xfToken = doc.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("html")?.attr("data-csrf")
+            ?: ""
         return ThreadData(
             id = id,
             title = title.ifEmpty { cleanText(doc.title()) },
@@ -428,8 +444,37 @@ object ForumParser {
             author = starter.author,
             date = starter.date,
             posts = posts,
-            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) },
+            modActions = threadModActions,
+            xfToken = xfToken
         )
+    }
+
+    private fun parseThreadModActions(doc: Document): List<ModAction> {
+        val result = mutableListOf<ModAction>()
+        val seen = mutableSetOf<String>()
+        val modPathRegex = Regex("""/(?:threads/[^/?#]+/(?:edit|change-type|quick-close|quick-stick|feature|delete|move|reply-bans|moderator-actions|manage-tags)|moderatorpanel/thread-warnings/)""")
+        for (menu in doc.select(".p-body-main .menu-content")) {
+            val links = menu.select("a.menu-linkRow[href]")
+            if (links.none { modPathRegex.containsMatchIn(it.attr("href")) }) continue
+            for (a in links) {
+                val rawHref = a.attr("href").trim()
+                if (rawHref.isEmpty() || !modPathRegex.containsMatchIn(rawHref)) continue
+                val url = abs(rawHref, BASE) ?: continue
+                if (!seen.add(url)) continue
+                val label = cleanText(a.text())
+                if (label.isEmpty()) continue
+                result.add(
+                    ModAction(
+                        label = label,
+                        url = url,
+                        isSwitch = a.attr("data-xf-click") == "switch",
+                        isOverlay = a.attr("data-xf-click") == "overlay"
+                    )
+                )
+            }
+        }
+        return result
     }
 
     // ------------------------------------------------------------------ 资源列表
@@ -642,7 +687,27 @@ object ForumParser {
             ?: userLink?.selectFirst("[data-user-id]")?.attr("data-user-id")?.takeIf { it.isNotBlank() }
             ?: avatarImg?.className()?.let { Regex("""avatar-u(\d+)-""").find(it)?.groupValues?.get(1) }
         val profileUrl = userId?.let { "$BASE/members/$it/" }
-        return AccountInfo(username = username, avatar = avatar, userId = userId, profileUrl = profileUrl)
+        val staffBar = doc.selectFirst(".p-staffBar")
+        val modPanelLink = staffBar?.selectFirst("a[href*='/moderatorpanel']")
+            ?: doc.selectFirst("a[href='/moderatorpanel/']")
+        val approvalLink = staffBar?.selectFirst("a[href*='/approval-queue']")
+            ?: doc.selectFirst("a[href='/approval-queue/']")
+        val isModerator = staffBar != null || modPanelLink != null || approvalLink != null
+        val queueCount = approvalLink?.attr("data-badge")?.trim()?.toIntOrNull()
+            ?: staffBar?.selectFirst(".badgeContainer[data-badge]")?.attr("data-badge")?.trim()?.toIntOrNull()
+            ?: 0
+        return AccountInfo(
+            username = username,
+            avatar = avatar,
+            userId = userId,
+            profileUrl = profileUrl,
+            isModerator = isModerator,
+            moderatorPanelUrl = modPanelLink?.attr("href")?.let { abs(it, BASE) }
+                ?: if (isModerator) "$BASE/moderatorpanel/" else null,
+            approvalQueueUrl = approvalLink?.attr("href")?.let { abs(it, BASE) }
+                ?: if (isModerator) "$BASE/approval-queue/" else null,
+            approvalQueueCount = queueCount
+        )
     }
 
     fun parseAlerts(html: String): List<AlertItem> {
@@ -1359,11 +1424,12 @@ object ForumParser {
 
         fun score(form: Element): Int {
             val action = form.attr("action")
-            if (action.contains("/login") || action.contains("search")) return -100
+            if (action.contains("/login") || action.contains("/search/search")) return -100
             var s = 0
             if (action.contains("register")) s += 6
             if (action.contains("lost-password") || action.contains("password")) s += 6
             if (action.contains("/resources/add") || action.contains("payment-password")) s += 8
+            if (action.contains("/moderatorpanel/")) s += 6
             if (form.attr("method").equals("post", true)) s += 2
             if (form.selectFirst("input[type=password], input[name=password]") != null) s += 3
             if (form.selectFirst("input[type=email], input[name=email]") != null) s += 2
@@ -1445,6 +1511,28 @@ object ForumParser {
                         )
                     )
                 }
+                "radio" -> {
+                    val radios = form.select("input[type=radio][name=${el.attr("name")}]")
+                    val options = radios.mapNotNull { r ->
+                        val v = r.attr("value")
+                        val rLabel = r.closest("label")?.let { lab ->
+                            cleanText(lab.clone().apply { select("input, .iconic-label .u-srOnly").remove() }.text())
+                        }?.takeIf { it.isNotBlank() } ?: v
+                        SelectOption(v, rLabel)
+                    }
+                    val selected = radios.firstOrNull { it.hasAttr("checked") }?.attr("value")
+                        ?: options.firstOrNull()?.value.orEmpty()
+                    fields.add(
+                        FormField(
+                            name = name,
+                            type = "radio",
+                            label = label,
+                            value = selected,
+                            required = required,
+                            options = options
+                        )
+                    )
+                }
                 "checkbox" -> {
                     val ownLabel = el.parent()?.takeIf { it.tagName() == "label" }?.let { l ->
                         cleanText(l.clone().apply { select("input").remove() }.text())
@@ -1499,6 +1587,291 @@ object ForumParser {
             hasCaptcha = hasCaptcha,
             message = message,
             pageUrl = pageUrl
+        )
+    }
+
+    // ------------------------------------------------------------------ 版主面板 / 审批队列
+
+    fun parseModeratorPanel(html: String): ModeratorPanelData {
+        val doc = Jsoup.parse(html, BASE)
+        val title = cleanText(doc.selectFirst(".p-title-value")?.text()).ifEmpty { "版主面板" }
+
+        val metrics = doc.select(".iconicLinks-list li a[href]").mapNotNull { a ->
+            val value = cleanText(a.selectFirst(".iconicLinks-icon")?.text())
+            val label = cleanText(a.selectFirst(".iconicLinks-title")?.text())
+            if (label.isEmpty()) return@mapNotNull null
+            ModMetric(
+                value = value.ifEmpty { "0" },
+                label = label,
+                url = abs(a.attr("href"), BASE)
+            )
+        }
+
+        val navGroups = parseModSideNav(doc)
+
+        val content = doc.selectFirst(".p-body-pageContent") ?: doc
+        val sections = mutableListOf<ModSection>()
+        for (block in content.select("> .block")) {
+            val header = cleanText(block.selectFirst(".block-header")?.text())
+            if (header.isEmpty()) continue
+            // 统计区块使用前端 JS 图表（ct-chart），原生跳过空白图表面板
+            if (block.selectFirst(".graphList, .ct-chart") != null && block.selectFirst("table.dataList-table") == null) {
+                continue
+            }
+            val table = block.selectFirst("table.dataList-table")
+            if (table != null) {
+                val rows = parseModDataTable(table)
+                val emptyMsg = block.selectFirst(".block-row, .blockMessage")?.let { cleanText(it.text()) }
+                    ?.takeIf { rows.isEmpty() && it.isNotEmpty() }
+                sections.add(ModSection(title = header, rows = rows, emptyMessage = emptyMsg))
+            } else {
+                val msg = cleanText(block.selectFirst(".block-body")?.text()).takeIf { it.isNotEmpty() }
+                if (msg != null) {
+                    sections.add(ModSection(title = header, rows = emptyList(), emptyMessage = msg))
+                }
+            }
+        }
+
+        return ModeratorPanelData(
+            title = title,
+            metrics = metrics,
+            navGroups = navGroups,
+            sections = sections
+        )
+    }
+
+    private fun parseModSideNav(doc: Document): List<ModNavGroup> {
+        val container = doc.selectFirst(".p-body-sideNavContent .block-container") ?: return emptyList()
+        val groups = mutableListOf<ModNavGroup>()
+        var currentTitle = "常用"
+        var currentItems = mutableListOf<ModNavItem>()
+
+        for (child in container.children()) {
+            when {
+                child.hasClass("block-header") || child.hasClass("block-minorHeader") -> {
+                    if (currentItems.isNotEmpty()) {
+                        groups.add(ModNavGroup(currentTitle, currentItems))
+                        currentItems = mutableListOf()
+                    }
+                    val t = cleanText(child.text())
+                    currentTitle = if (t == "菜单" || t.isEmpty()) "常用工具" else t
+                }
+                child.hasClass("block-body") -> {
+                    for (a in child.select("a.blockLink[href]")) {
+                        val url = abs(a.attr("href"), BASE) ?: continue
+                        val label = cleanText(a.text())
+                        if (label.isEmpty()) continue
+                        currentItems.add(
+                            ModNavItem(
+                                label = label,
+                                url = url,
+                                selected = a.hasClass("is-selected")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        if (currentItems.isNotEmpty()) {
+            groups.add(ModNavGroup(currentTitle, currentItems))
+        }
+        return groups
+    }
+
+    private fun parseModDataTable(table: Element): List<ModTableRow> {
+        val allRows = table.select("tr.dataList-row")
+        if (allRows.isEmpty()) return emptyList()
+        val headerRow = allRows.firstOrNull { it.hasClass("dataList-row--header") }
+            ?: table.selectFirst("thead tr")
+        val headers = headerRow?.select("th, td")?.map { cleanText(it.text()) }.orEmpty()
+        val dataRows = allRows.filter {
+            !it.hasClass("dataList-row--header") && !it.hasClass("dataList-row--subSection")
+        }
+
+        return dataRows.mapNotNull { tr ->
+            val tds = tr.select("td.dataList-cell")
+            if (tds.isEmpty()) return@mapNotNull null
+
+            val firstCell = tds.first() ?: return@mapNotNull null
+            val firstLink = firstCell.selectFirst(".contentRow-main a[href]")
+                ?: firstCell.selectFirst("a.username[href]")
+                ?: firstCell.selectFirst("a[href]")
+            val primaryText = cleanText(firstCell.selectFirst(".contentRow-main")?.text() ?: firstCell.text())
+            if (primaryText.isEmpty()) return@mapNotNull null
+            val primaryUrl = firstLink?.attr("href")?.let { abs(it, BASE) }
+            val avatar = abs(firstCell.selectFirst("img")?.attr("src"), BASE)
+
+            val cells = mutableListOf<Pair<String, String>>()
+            var actionLabel: String? = null
+            var actionUrl: String? = null
+
+            for (i in 1 until tds.size) {
+                val td = tds[i]
+                if (td.hasClass("dataList-cell--action") || td.hasClass("dataList-cell--iconic")) {
+                    val actA = td.selectFirst("a[href]")
+                    if (actA != null && actionUrl == null) {
+                        actionUrl = abs(actA.attr("href"), BASE)
+                        actionLabel = cleanText(actA.text()).ifEmpty {
+                            cleanText(actA.attr("data-original-title").ifBlank { actA.attr("title") })
+                        }.ifEmpty { "操作" }
+                    }
+                    continue
+                }
+                val value = cleanText(td.text())
+                if (value.isEmpty() || value == "-") continue
+                val key = headers.getOrNull(i)?.takeIf { it.isNotEmpty() } ?: "项目"
+                cells.add(key to value)
+            }
+
+            ModTableRow(
+                primary = primaryText,
+                primaryUrl = primaryUrl,
+                avatar = avatar,
+                cells = cells,
+                actionLabel = actionLabel,
+                actionUrl = actionUrl
+            )
+        }
+    }
+
+    fun parseModeratorSubPage(html: String, pageUrl: String, fallbackTitle: String = "版主页面"): ModeratorSubPageData {
+        val doc = Jsoup.parse(html, BASE)
+        val title = cleanText(doc.selectFirst(".p-title-value")?.text())
+            .ifEmpty { fallbackTitle }
+        val content = doc.selectFirst(".p-body-pageContent") ?: doc
+        val rows = content.select("table.dataList-table").flatMap { parseModDataTable(it) }
+        val simpleItems = if (rows.isEmpty()) {
+            parseSimplePage(html, title).items
+        } else {
+            emptyList()
+        }
+        val emptyMsg = if (rows.isEmpty() && simpleItems.isEmpty()) {
+            cleanText(content.selectFirst(".blockMessage, .block-row")?.text()).takeIf { it.isNotEmpty() }
+                ?: "暂无记录"
+        } else null
+        return ModeratorSubPageData(
+            title = title,
+            url = pageUrl,
+            rows = rows,
+            simpleItems = simpleItems,
+            emptyMessage = emptyMsg,
+            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) },
+            prevPageUrl = doc.selectFirst("a.pageNav-jump--prev")?.attr("href")?.let { abs(it, BASE) }
+        )
+    }
+
+    fun parseApprovalQueue(html: String): ApprovalQueueData {
+        val doc = Jsoup.parse(html, BASE)
+        val title = cleanText(doc.selectFirst(".p-title-value")?.text()).ifEmpty { "审批队列" }
+        val content = doc.selectFirst(".p-body-pageContent") ?: doc
+        val form = content.selectFirst("form[action*='approval-queue']")
+            ?: doc.selectFirst("form[action*='approval-queue']")
+        val action = form?.attr("action")?.takeIf { it.isNotBlank() }?.let { abs(it, BASE) }
+            ?: "$BASE/approval-queue/"
+        val token = form?.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("html")?.attr("data-csrf")
+            ?: ""
+        val hidden = linkedMapOf<String, String>()
+        form?.select("input[type=hidden][name]")?.forEach { input ->
+            val n = input.attr("name")
+            if (n.isNotBlank() && n != "_xfToken") hidden[n] = input.attr("value")
+        }
+
+        val items = mutableListOf<ApprovalQueueItem>()
+        val scope = form ?: content
+        val queueInputs = scope.select("input[type=radio][name^='queue['], select[name^='queue[']")
+        val fieldNames = queueInputs.map { it.attr("name") }.filter { it.isNotBlank() }.distinct()
+
+        for (fieldName in fieldNames) {
+            val firstControl = scope.selectFirst("[name='$fieldName']") ?: continue
+            val card = firstControl.closest(".block, .message, .approvalQueue-item, .block-container")
+                ?: firstControl.parent() ?: continue
+
+            val actions = if (firstControl.tagName() == "select") {
+                firstControl.select("option").map { opt ->
+                    SelectOption(opt.attr("value"), cleanText(opt.text()).ifEmpty { opt.attr("value") })
+                }
+            } else {
+                card.select("input[type=radio][name='$fieldName']").map { r ->
+                    val v = r.attr("value")
+                    val lab = r.closest("label")?.let { l ->
+                        cleanText(l.clone().apply { select("input, .u-srOnly").remove() }.text())
+                    }?.takeIf { it.isNotBlank() } ?: when (v) {
+                        "" -> "不处理"
+                        "approve" -> "批准"
+                        "delete" -> "删除"
+                        "reject" -> "拒绝"
+                        "spam_clean" -> "清理垃圾信息"
+                        else -> v
+                    }
+                    SelectOption(v, lab)
+                }
+            }
+            val defaultAction = if (firstControl.tagName() == "select") {
+                firstControl.selectFirst("option[selected]")?.attr("value").orEmpty()
+            } else {
+                card.selectFirst("input[type=radio][name='$fieldName'][checked]")?.attr("value").orEmpty()
+            }
+
+            val titleLink = card.selectFirst(".message-attribution a[href], .contentRow-title a[href], .block-header a[href], h3 a[href]")
+            val itemTitle = cleanText(
+                titleLink?.text()
+                    ?: card.selectFirst(".block-header, .contentRow-title, h3")?.text()
+                    ?: fieldName
+            )
+            val itemUrl = titleLink?.attr("href")?.let { abs(it, BASE) }
+            val authorEl = card.selectFirst(".message-name .username, .username")
+            val author = authorEl?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+            val authorUrl = authorEl?.closest("a[href]")?.attr("href")?.let { abs(it, BASE) }
+            val date = card.selectFirst("time")?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+            val snippet = card.selectFirst(".bbWrapper, .message-body, .contentRow-snippet")
+                ?.let { cleanText(it.text()) }?.take(240)?.takeIf { it.isNotEmpty() }
+            val typeMatch = Regex("""queue\[([^\]]+)]\[([^\]]+)]""").find(fieldName)
+            val typeLabel = when (typeMatch?.groupValues?.get(1)) {
+                "thread" -> "主题"
+                "post" -> "回复"
+                "resource", "resource_update" -> "资源"
+                "user" -> "用户"
+                "profile_post" -> "个人空间"
+                else -> typeMatch?.groupValues?.get(1)
+            }
+            val reasonInput = card.selectFirst("input[name^='reason['], textarea[name^='reason[']")
+                ?.attr("name")?.takeIf { it.isNotBlank() }
+
+            items.add(
+                ApprovalQueueItem(
+                    id = fieldName,
+                    fieldName = fieldName,
+                    title = itemTitle,
+                    url = itemUrl,
+                    typeLabel = typeLabel,
+                    author = author,
+                    authorUrl = authorUrl,
+                    date = date,
+                    snippet = snippet,
+                    actions = actions,
+                    defaultAction = defaultAction,
+                    reasonFieldName = reasonInput
+                )
+            )
+        }
+
+        val emptyMessage = if (items.isEmpty()) {
+            cleanText(content.selectFirst(".blockMessage")?.text()).takeIf { it.isNotEmpty() }
+                ?: "目前没有内容等待批准。"
+        } else null
+        val filterUrl = content.selectFirst("[data-href*='approval-queue/filters']")
+            ?.attr("data-href")?.let { abs(it, BASE) }
+
+        return ApprovalQueueData(
+            title = title,
+            action = action,
+            token = token,
+            hidden = hidden,
+            items = items,
+            emptyMessage = emptyMessage,
+            filterUrl = filterUrl
         )
     }
 

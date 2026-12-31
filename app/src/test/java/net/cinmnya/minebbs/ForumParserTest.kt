@@ -714,4 +714,136 @@ class ForumParserTest {
         assertEquals("TA 的主题", p.title)
         assertTrue(p.items.isNotEmpty())
     }
+
+    @Test
+    fun parseAccountModeratorRealSample() {
+        val normal = ForumParser.parseAccount(readSample("10-account.html"))
+        assertFalse(normal.isModerator)
+
+        val mod = ForumParser.parseAccount(readSample("16-mod-home.html"))
+        assertTrue(mod.isModerator)
+        assertEquals("https://www.minebbs.com/moderatorpanel/", mod.moderatorPanelUrl)
+        assertEquals("https://www.minebbs.com/approval-queue/", mod.approvalQueueUrl)
+    }
+
+    @Test
+    fun parseModeratorPanelRealSample() {
+        val p = ForumParser.parseModeratorPanel(readSample("16-mod-panel.html"))
+        assertEquals("版主面板", p.title)
+        assertEquals(3, p.metrics.size)
+        assertEquals("审批队列", p.metrics[0].label)
+        assertEquals("https://www.minebbs.com/approval-queue/", p.metrics[0].url)
+
+        assertTrue("应解析侧边栏菜单分组", p.navGroups.size >= 3)
+        assertTrue(p.navGroups.any { it.title == "用户数据" })
+        assertTrue(p.navGroups.any { it.title == "日志" })
+        assertTrue(p.navGroups.flatMap { it.items }.any { it.url.endsWith("/moderatorpanel/moderator-log/") })
+
+        assertTrue("应解析面板区块", p.sections.size >= 3)
+        val banned = p.sections.first { it.title.contains("封禁") }
+        assertTrue(banned.rows.isNotEmpty())
+        assertEquals("编辑封禁", banned.rows[0].actionLabel)
+        assertTrue(banned.rows[0].actionUrl.orEmpty().contains("/ban"))
+
+        val warned = p.sections.first { it.title.contains("警告") }
+        assertTrue(warned.rows.isNotEmpty())
+        assertTrue(warned.rows[0].cells.any { it.first == "警告" })
+    }
+
+    @Test
+    fun parseApprovalQueueEmptyRealSample() {
+        val q = ForumParser.parseApprovalQueue(readSample("16-mod-approval-queue.html"))
+        assertEquals("审批队列", q.title)
+        assertTrue(q.items.isEmpty())
+        assertEquals("目前没有内容等待批准。", q.emptyMessage)
+        assertEquals("https://www.minebbs.com/approval-queue/filters", q.filterUrl)
+    }
+
+    @Test
+    fun parseApprovalQueueWithItems() {
+        val html = """
+            <html data-template="approval_queue"><body>
+            <h1 class="p-title-value">审批队列</h1>
+            <div class="p-body-pageContent">
+              <form action="/approval-queue/" method="post">
+                <input type="hidden" name="_xfToken" value="tok-123">
+                <div class="block">
+                  <div class="block-container">
+                    <div class="message">
+                      <div class="message-attribution"><a href="/threads/demo.100/">待审核的测试主题</a><time>5 分钟前</time></div>
+                      <div class="message-name"><a class="username" href="/members/u.9/">测试作者</a></div>
+                      <div class="bbWrapper">这是需要审核的内容摘要</div>
+                      <label><input type="radio" name="queue[thread][100]" value="" checked> 不处理</label>
+                      <label><input type="radio" name="queue[thread][100]" value="approve"> 批准</label>
+                      <label><input type="radio" name="queue[thread][100]" value="delete"> 删除</label>
+                      <input type="text" name="reason[thread][100]">
+                    </div>
+                  </div>
+                </div>
+              </form>
+            </div></body></html>
+        """.trimIndent()
+        val q = ForumParser.parseApprovalQueue(html)
+        assertEquals("tok-123", q.token)
+        assertEquals(1, q.items.size)
+        val item = q.items[0]
+        assertEquals("queue[thread][100]", item.fieldName)
+        assertEquals("待审核的测试主题", item.title)
+        assertEquals("主题", item.typeLabel)
+        assertEquals("测试作者", item.author)
+        assertEquals(3, item.actions.size)
+        assertEquals("approve", item.actions[1].value)
+        assertEquals("reason[thread][100]", item.reasonFieldName)
+    }
+
+    @Test
+    fun parseThreadModActionsRealSample() {
+        val d = ForumParser.parseThread(readSample("16-mod-thread.html"))
+        assertTrue("应提取页面 _xfToken", d.xfToken.isNotBlank())
+        assertTrue("应解析主题版主操作菜单", d.modActions.size >= 8)
+        val labels = d.modActions.map { it.label }
+        assertTrue(labels.contains("编辑主题"))
+        assertTrue(labels.contains("删除主题"))
+        assertTrue(labels.contains("移动主题"))
+        assertTrue(labels.contains("置顶主题"))
+        assertTrue(labels.any { it.contains("关闭主题") })
+
+        val stick = d.modActions.first { it.label == "置顶主题" }
+        assertTrue(stick.isSwitch)
+        assertTrue(stick.url.endsWith("/quick-stick"))
+
+        val firstPost = d.posts.first()
+        assertTrue("首楼应解析单帖版主操作", firstPost.modActions.isNotEmpty())
+        assertTrue(firstPost.modActions.any { it.label == "删除" && it.url.contains("/delete") })
+        assertTrue(firstPost.modActions.any { it.label == "违规警告" && it.url.contains("/warn") })
+    }
+
+    @Test
+    fun parseGenericFormRadio() {
+        val html = """
+            <html data-template="thread_delete"><body>
+            <h1 class="p-title-value">删除主题</h1>
+            <form action="/threads/51487/delete" method="post">
+              <input type="hidden" name="_xfToken" value="del-tok">
+              <dl class="formRow"><dt><label class="formRow-label">删除类型</label></dt>
+                <dd>
+                  <label><input type="radio" name="hard_delete" value="0" checked> 从公众视野中移除</label>
+                  <label><input type="radio" name="hard_delete" value="1"> 永久删除</label>
+                </dd>
+              </dl>
+              <dl class="formRow"><dt><label class="formRow-label">原因</label></dt>
+                <dd><input type="text" name="reason"></dd>
+              </dl>
+              <button type="submit">删除</button>
+            </form></body></html>
+        """.trimIndent()
+        val f = ForumParser.parseGenericForm(html, "https://www.minebbs.com/threads/51487/delete")
+        assertEquals(2, f.fields.size)
+        val radio = f.fields[0]
+        assertEquals("radio", radio.type)
+        assertEquals("hard_delete", radio.name)
+        assertEquals("0", radio.value)
+        assertEquals(2, radio.options.size)
+        assertEquals("永久删除", radio.options[1].label)
+    }
 }

@@ -131,6 +131,8 @@ th,td{border:1px solid var(--line);padding:5px 7px;text-align:left}
 .meta .op{background:var(--pill-bg);color:var(--pill-fg);padding:0 5px;border-radius:3px;font-size:11px;font-weight:500}
 .meta .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 .reacts{margin-top:10px;font-size:12px;color:var(--muted)}
+.modbar{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);display:flex;flex-wrap:wrap;gap:6px 10px;font-size:12px}
+.modbar a{color:var(--muted);background:var(--code);padding:2px 8px;border-radius:4px}
 .next{display:block;margin:16px 14px 6px;padding:11px;text-align:center;background:var(--pill-bg);color:var(--pill-fg);border-radius:8px;font-weight:600;font-size:14px}
 .res-top{display:flex;gap:12px;align-items:flex-start}
 .res-icon{width:56px;height:56px;border-radius:8px;object-fit:cover;background:var(--code);flex:none}
@@ -205,6 +207,14 @@ private fun appendPost(sb: StringBuilder, p: Post) {
     sb.append("</div><div class=\"body\">").append(p.bodyHtml).append("</div>")
     if (!p.reactions.isNullOrBlank()) {
         sb.append("<div class=\"reacts\">").append(escapeHtml(p.reactions)).append("</div>")
+    }
+    if (p.modActions.isNotEmpty()) {
+        sb.append("<div class=\"modbar\">")
+        for (act in p.modActions) {
+            sb.append("<a href=\"").append(escapeHtml(act.url)).append("\">")
+                .append(escapeHtml(act.label)).append("</a>")
+        }
+        sb.append("</div>")
     }
     sb.append("</section>")
 }
