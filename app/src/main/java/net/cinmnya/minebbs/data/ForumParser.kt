@@ -625,6 +625,217 @@ object ForumParser {
         return cleanText(el?.text()).takeIf { it.isNotEmpty() }?.take(200)
     }
 
+    private fun twoStepProviderName(id: String, fallback: String): String {
+        val known = when (id.lowercase()) {
+            "totp" -> "验证器应用"
+            "email" -> "邮箱验证码"
+            "backup" -> "备份代码"
+            "authy" -> "Authy"
+            else -> ""
+        }
+        return known.ifEmpty { fallback.ifBlank { id } }
+    }
+
+    private fun isWebOnlyTwoStepProvider(id: String, label: String): Boolean {
+        val key = (id + " " + label).lowercase()
+        return key.contains("passkey") || key.contains("webauthn") || key.contains("fido") ||
+            key.contains("security key") || key.contains("security_key") ||
+            label.contains("通行密钥") || label.contains("安全密钥")
+    }
+
+    fun isTwoStepPage(html: String, pageUrl: String = ""): Boolean {
+        if (pageUrl.contains("/login/two-step") || pageUrl.contains("/login/two_step")) return true
+        return html.contains("data-template=\"login_two_step\"") ||
+            html.contains("data-template=\"two_step\"") ||
+            html.contains("data-template=\"two_step_")
+    }
+
+    /**
+     * 解析 XenForo 的两步验证页（login_two_step）。
+     * 标准页面结构：顶部是验证方式的 tab 链接（?provider=totp/email/backup），
+     * 下面是一个 POST 到 /login/two-step 的表单，含 confirm、provider、remember、_xfRedirect 隐藏字段，
+     * 一个 code 输入框和一个 trust 复选框。
+     * 解析不了或需要通行密钥等网页能力时，把 requiresWeb 置为 true，由页面提示改用网页。
+     */
+    fun parseTwoStep(html: String, pageUrl: String = ""): TwoStepChallenge? {
+        val doc = Jsoup.parse(html, BASE)
+        val content = doc.selectFirst(".p-body-pageContent") ?: doc.body() ?: return null
+        val form = doc.selectFirst("form[action*='two-step']")
+        val title = cleanText(doc.title())
+        val looksLike = isTwoStepPage(html, pageUrl) || form != null ||
+            title.contains("两步验证") || title.contains("Two-step verification", true)
+        if (!looksLike || form == null) return null
+
+        val action = abs(form.attr("action"), BASE) ?: "$BASE/login/two-step"
+        val token = form.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("input[name=_xfToken]")?.attr("value").orEmpty()
+
+        val hidden = linkedMapOf<String, String>()
+        form.select("input[type=hidden][name]").forEach { el ->
+            val name = el.attr("name")
+            if (name.isNotBlank() && name != "_xfToken" && name !in hidden) {
+                hidden[name] = el.attr("value")
+            }
+        }
+
+        val providerQuery = Regex("[?&]provider=([^&#]+)").find(pageUrl)?.groupValues?.get(1)
+        val tabProviders = content.select("a[href]").mapNotNull { a ->
+            val href = abs(a.attr("href"), BASE) ?: return@mapNotNull null
+            if (!href.contains("two-step") && !href.contains("two_step")) return@mapNotNull null
+            val id = Regex("[?&]provider=([^&#]+)").find(href)?.groupValues?.get(1)
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val label = twoStepProviderName(id, cleanText(a.text()))
+            TwoStepProvider(
+                id = id,
+                label = label,
+                webOnly = isWebOnlyTwoStepProvider(id, label),
+                active = a.hasClass("is-active"),
+                link = href
+            )
+        }.distinctBy { it.id }
+
+        val formProviders = mutableListOf<TwoStepProvider>()
+        form.select("input[type=radio][name=provider]").forEach { el ->
+            val id = el.attr("value").takeIf { it.isNotBlank() } ?: return@forEach
+            val labelEl = if (el.id().isNotBlank()) form.selectFirst("label[for=\"${el.id()}\"]") else null
+            val label = twoStepProviderName(id, cleanText(labelEl?.text() ?: el.parent()?.text()))
+            formProviders.add(
+                TwoStepProvider(
+                    id = id,
+                    label = label,
+                    webOnly = isWebOnlyTwoStepProvider(id, label),
+                    active = el.hasAttr("checked"),
+                    link = null
+                )
+            )
+        }
+        form.select("select[name=provider] option").forEach { el ->
+            val id = el.attr("value").takeIf { it.isNotBlank() } ?: return@forEach
+            val label = twoStepProviderName(id, cleanText(el.text()))
+            formProviders.add(
+                TwoStepProvider(
+                    id = id,
+                    label = label,
+                    webOnly = isWebOnlyTwoStepProvider(id, label),
+                    active = el.hasAttr("selected"),
+                    link = null
+                )
+            )
+        }
+
+        val allProviders = (tabProviders + formProviders).distinctBy { it.id }
+        val providerId = hidden["provider"]?.takeIf { it.isNotBlank() }
+            ?: providerQuery?.takeIf { it.isNotBlank() }
+            ?: allProviders.firstOrNull { it.active }?.id
+            ?: allProviders.firstOrNull()?.id
+            ?: ""
+        val providers = allProviders.map { it.copy(active = it.id == providerId) }
+            .ifEmpty {
+                if (providerId.isNotBlank()) {
+                    val label = twoStepProviderName(providerId, "")
+                    listOf(
+                        TwoStepProvider(
+                            id = providerId,
+                            label = label,
+                            webOnly = isWebOnlyTwoStepProvider(providerId, label),
+                            active = true
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+
+        val fields = mutableListOf<TwoStepField>()
+        form.select("input, textarea, select").forEach { el ->
+            val tag = el.tagName()
+            if (tag == "select" || tag == "button") return@forEach
+            val name = el.attr("name")
+            if (name.isBlank()) return@forEach
+            val type = el.attr("type").lowercase()
+            if (type in setOf("hidden", "submit", "button", "reset", "image", "file", "checkbox", "radio")) {
+                return@forEach
+            }
+            if (name in setOf("_xfToken", "provider", "trust", "confirm", "remember", "_xfRedirect")) return@forEach
+            if (fields.any { it.name == name }) return@forEach
+            var row: Element? = el.parent()
+            while (row != null && row != form && !row.hasClass("formRow")) row = row.parent()
+            val label = cleanText(
+                row?.selectFirst("label.formRow-label, .formRow-label")
+                    ?.let { l ->
+                        l.clone().apply { select("span, a, i, svg, abbr").remove() }.text()
+                    }
+                    ?: el.attr("aria-label").ifBlank { el.attr("placeholder") }
+            ).takeIf { it.isNotBlank() }
+            val lowerProvider = providerId.lowercase()
+            val numeric = el.attr("inputmode").equals("numeric", true) ||
+                (name == "code" && lowerProvider in setOf("totp", "email", "backup", "authy"))
+            fields.add(
+                TwoStepField(
+                    name = name,
+                    label = label,
+                    numeric = numeric,
+                    maxLength = el.attr("maxlength").toIntOrNull(),
+                    placeholder = el.attr("placeholder").takeIf { it.isNotBlank() }
+                )
+            )
+        }
+
+        val trustEl = form.selectFirst("input[type=checkbox][name=trust]")
+        val instruction = cleanText(
+            form.selectFirst(".formInfoRow, .formRow--info, .formRow-info, .formRow--explain")?.text()
+        ).takeIf { it.isNotBlank() }
+        val email = if (providerId.equals("email", true)) {
+            Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+                .find(instruction.orEmpty() + " " + cleanText(content.text()))
+                ?.value
+        } else {
+            null
+        }
+
+        val providerIds = providers.map { it.id }.toSet()
+        val lostUrl = content.select("a[href]").firstOrNull { a ->
+            val href = abs(a.attr("href"), BASE) ?: return@firstOrNull false
+            val text = cleanText(a.text())
+            if (Regex("[?&]provider=([^&#]+)").find(href)?.groupValues?.get(1) in providerIds) return@firstOrNull false
+            val textHit = text.contains("丢失") || text.contains("无法使用") || text.contains("无法访问") ||
+                text.contains("失去") || text.contains("lost", true) || text.contains("can't access", true) ||
+                text.contains("cannot access", true) || text.contains("trouble", true)
+            val hrefHit = href.contains("lost", true) || href.contains("recover", true) ||
+                href.contains("two-step", true) || href.contains("two_step", true)
+            textHit && hrefHit
+        }?.attr("href")?.let { abs(it, BASE) }
+
+        val activeProvider = providers.firstOrNull { it.id == providerId }
+        val providerLabel = activeProvider?.label ?: twoStepProviderName(providerId, "")
+        val webOnly = activeProvider?.webOnly == true ||
+            (providerId.isNotBlank() && isWebOnlyTwoStepProvider(providerId, providerLabel))
+        val requiresWeb = webOnly || fields.isEmpty()
+
+        return TwoStepChallenge(
+            action = action,
+            token = token,
+            hidden = hidden,
+            providers = providers,
+            providerId = providerId,
+            providerLabel = providerLabel,
+            fields = fields,
+            instruction = instruction,
+            email = email,
+            trustSupported = trustEl != null,
+            trustChecked = trustEl?.hasAttr("checked") == true,
+            error = loginError(html),
+            pageUrl = pageUrl.ifBlank { "$BASE/login/two-step" },
+            requiresWeb = requiresWeb,
+            webReason = when {
+                webOnly -> "这种验证方式（${providerLabel.ifBlank { "通行密钥" }}）需要在应用内网页中完成。"
+                fields.isEmpty() -> "当前验证方式需要在应用内网页中完成。"
+                else -> null
+            },
+            lostUrl = lostUrl
+        )
+    }
+
     fun parseAccount(html: String): AccountInfo {
         val doc = Jsoup.parse(html, BASE)
         val userLink = doc.selectFirst(".p-navgroup--member .p-navgroup-link--user")

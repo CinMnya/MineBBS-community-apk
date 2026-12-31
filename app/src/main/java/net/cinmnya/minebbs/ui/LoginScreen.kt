@@ -76,6 +76,7 @@ fun LoginScreen(
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var needWebReason by remember { mutableStateOf<String?>(null) }
+    var twoStep by remember { mutableStateOf<net.cinmnya.minebbs.data.TwoStepChallenge?>(null) }
 
     Column(
         Modifier
@@ -85,7 +86,22 @@ fun LoginScreen(
     ) {
         TopBar(title = "登录 MineBBS", onBack = onBack)
         StateHost(state, onRetry = { refreshToken++ }) { form ->
-            if (form.hasCaptcha) {
+            val pendingTwoStep = twoStep
+            if (pendingTwoStep != null) {
+                TwoStepPanel(
+                    initial = pendingTwoStep,
+                    onDone = {
+                        password = ""
+                        onDone()
+                    },
+                    onOpenWeb = onOpenWeb,
+                    onUsePassword = {
+                        twoStep = null
+                        error = null
+                        needWebReason = null
+                    }
+                )
+            } else if (form.hasCaptcha) {
                 LoginNotice(
                     title = "站点登录需要人机验证",
                     message = "MineBBS 的登录页带有人机验证，需要在应用内网页里完成。登录成功后会自动关闭网页并返回原生界面。",
@@ -221,11 +237,16 @@ fun LoginScreen(
                                         }
                                         is LoginOutcome.Failed -> error = result.message
                                         is LoginOutcome.NeedWeb -> needWebReason = result.message
+                                        is LoginOutcome.TwoStep -> {
+                                            twoStep = result.challenge
+                                            error = null
+                                            needWebReason = null
+                                        }
                                     }
                                 } catch (e: ChallengeRequired) {
                                     AuthGate.open(e.url)
                                 } catch (e: Exception) {
-                                    error = e.message?.takeIf { it.isNotBlank() } ?: "登录失败"
+                                    error = friendlyError(e)
                                 } finally {
                                     submitting = false
                                 }

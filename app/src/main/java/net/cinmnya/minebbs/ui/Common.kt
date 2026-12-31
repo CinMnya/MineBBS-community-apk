@@ -75,10 +75,36 @@ fun <T> rememberLoad(vararg keys: Any?, load: suspend () -> T): Pair<LoadState<T
         } catch (e: HttpError) {
             LoadState.Error("服务器返回 HTTP ${e.code}")
         } catch (e: Exception) {
-            LoadState.Error(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
+            LoadState.Error(friendlyError(e))
         }
     }
     return state to { tick += 1 }
+}
+
+/** 把异常转成用户能看懂的提示，不把系统英文或空消息直接丢到界面上。 */
+fun friendlyError(e: Throwable): String = when (e) {
+    is ChallengeRequired -> "需要完成安全验证"
+    is SessionExpired -> "登录已过期，请重新登录"
+    is LoginRequired -> "登录后才能查看这个页面"
+    is HttpError -> "服务器返回错误（HTTP ${e.code}）"
+    is java.net.UnknownHostException -> "无法连接到服务器，请检查网络"
+    is java.net.SocketTimeoutException -> "连接超时，请稍后重试"
+    is java.net.ConnectException -> "无法连接到服务器，请检查网络"
+    is java.net.NoRouteToHostException -> "网络不可用，请检查网络设置"
+    is javax.net.ssl.SSLException -> "安全连接失败，请检查网络或系统时间"
+    else -> {
+        val msg = e.message?.takeIf { it.isNotBlank() }
+        val lower = msg?.lowercase().orEmpty()
+        when {
+            msg == null -> "操作失败，请重试"
+            lower.contains("failed to connect") || lower.contains("unreachable") -> "无法连接到服务器，请检查网络"
+            lower.contains("timeout") || lower.contains("timed out") -> "连接超时，请稍后重试"
+            lower.contains("canceled") || lower.contains("cancelled") -> "请求已取消"
+            lower.contains("unexpected end of stream") -> "连接中断，请重试"
+            lower.contains("unable to resolve host") -> "无法连接到服务器，请检查网络"
+            else -> msg
+        }
+    }
 }
 
 @Composable

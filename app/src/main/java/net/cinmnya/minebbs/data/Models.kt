@@ -242,6 +242,44 @@ data class LoginForm(
     val resetLinks: List<LoginLink> = emptyList()
 )
 
+/** 两步验证的方式，例如验证器应用（totp）、邮箱验证码（email）、备份代码（backup）。 */
+data class TwoStepProvider(
+    val id: String,
+    val label: String,
+    val webOnly: Boolean = false,
+    val active: Boolean = false,
+    val link: String? = null
+)
+
+/** 两步验证页上的一个输入项。目前站点标准方式只有一个 code 字段。 */
+data class TwoStepField(
+    val name: String,
+    val label: String? = null,
+    val numeric: Boolean = false,
+    val maxLength: Int? = null,
+    val placeholder: String? = null
+)
+
+/** 两步验证（登录第二步）的页面状态，解析自 /login/two-step。 */
+data class TwoStepChallenge(
+    val action: String,
+    val token: String = "",
+    val hidden: Map<String, String> = emptyMap(),
+    val providers: List<TwoStepProvider> = emptyList(),
+    val providerId: String = "",
+    val providerLabel: String = "",
+    val fields: List<TwoStepField> = emptyList(),
+    val instruction: String? = null,
+    val email: String? = null,
+    val trustSupported: Boolean = false,
+    val trustChecked: Boolean = false,
+    val error: String? = null,
+    val pageUrl: String = "",
+    val requiresWeb: Boolean = false,
+    val webReason: String? = null,
+    val lostUrl: String? = null
+)
+
 data class AccountInfo(
     val username: String?,
     val avatar: String?,

@@ -27,6 +27,7 @@ sealed interface LoginOutcome {
     data object Ok : LoginOutcome
     data class Failed(val message: String) : LoginOutcome
     data class NeedWeb(val message: String) : LoginOutcome
+    data class TwoStep(val challenge: TwoStepChallenge) : LoginOutcome
 }
 
 object MineBbs {
@@ -153,18 +154,33 @@ object MineBbs {
                             }
                         }
                     }
-                    code >= 400 -> outcome = LoginOutcome.Failed("服务器返回 HTTP $code")
+                    code >= 400 -> {
+                        val err = ForumParser.loginError(body) ?: ForumParser.formError(body)
+                        outcome = if (err != null) {
+                            LoginOutcome.Failed(err)
+                        } else {
+                            LoginOutcome.Failed("服务器返回 HTTP $code")
+                        }
+                    }
                     else -> {
                         if (isLoggedIn()) {
                             outcome = LoginOutcome.Ok
                         } else {
+                            val pageUrl = resp.request.url.toString()
+                            val twoStep = ForumParser.parseTwoStep(body, pageUrl)
                             val error = ForumParser.loginError(body)
                             val form = ForumParser.parseLoginForm(body)
                             outcome = when {
+                                twoStep != null -> LoginOutcome.TwoStep(twoStep)
                                 error != null -> LoginOutcome.Failed(error)
+                                isTwoStepUrl(pageUrl) ->
+                                    LoginOutcome.NeedWeb("两步验证页面结构无法识别，请用应用内网页完成")
+                                pageUrl.contains("/account/two-step") ||
+                                    body.contains("data-template=\"account_two_step\"") ->
+                                    LoginOutcome.NeedWeb("账号需要先设置两步验证，请用应用内网页完成")
+                                body.contains("data-template=\"login\"") ->
+                                    LoginOutcome.Failed("登录状态已失效，请重新输入账号密码")
                                 form.hasCaptcha -> LoginOutcome.NeedWeb("站点登录需要人机验证，请用应用内网页完成")
-                                body.contains("两步验证") || body.contains("验证代码") || body.contains("two-step", true) ->
-                                    LoginOutcome.NeedWeb("账号开启了两步验证，请用应用内网页完成")
                                 else -> LoginOutcome.Failed("登录未成功，请检查账号或密码")
                             }
                         }
@@ -176,6 +192,132 @@ object MineBbs {
             isPost = false
         }
         return LoginOutcome.Failed("登录跳转次数过多，请用应用内网页登录")
+    }
+
+    private fun isTwoStepUrl(url: String): Boolean =
+        url.contains("/login/two-step") || url.contains("/login/two_step")
+
+    private fun twoStepProviderUrl(challenge: TwoStepChallenge, providerId: String): String {
+        val link = challenge.providers.firstOrNull { it.id == providerId }?.link
+        if (!link.isNullOrBlank()) return link
+        val sb = StringBuilder(challenge.action.ifBlank { "$BASE/login/two-step" })
+        sb.append(if (sb.contains("?")) "&" else "?")
+        sb.append("provider=").append(java.net.URLEncoder.encode(providerId, "UTF-8"))
+        challenge.hidden["remember"]?.let {
+            sb.append("&remember=").append(java.net.URLEncoder.encode(it, "UTF-8"))
+        }
+        challenge.hidden["_xfRedirect"]?.let {
+            sb.append("&_xfRedirect=").append(java.net.URLEncoder.encode(it, "UTF-8"))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * 切换两步验证方式，或重新进入当前方式（邮箱验证码可用于重发）。
+     * XenForo 的方式切换就是 GET 带 provider 参数的同一页面。
+     */
+    fun twoStepOpen(challenge: TwoStepChallenge, providerId: String): LoginOutcome {
+        val target = twoStepProviderUrl(challenge, providerId)
+        val page = fetchRaw(target)
+        if (page.code == 468) throw ChallengeRequired(target)
+        if (isLoggedIn()) return LoginOutcome.Ok
+        val parsed = ForumParser.parseTwoStep(page.body, page.url)
+        if (parsed != null) return LoginOutcome.TwoStep(parsed)
+        val msg = ForumParser.loginError(page.body) ?: ForumParser.formError(page.body)
+        if (msg != null) return LoginOutcome.Failed(msg)
+        if (page.url.contains("/login") && !isTwoStepUrl(page.url)) {
+            return LoginOutcome.Failed("验证已过期，请重新输入账号密码登录")
+        }
+        return LoginOutcome.NeedWeb("这个验证方式需要在应用内网页中完成")
+    }
+
+    /**
+     * 提交两步验证码。成功时会拿到 xf_user Cookie 并返回 Ok；
+     * 验证码错误或账号被临时锁定会返回 TwoStep（带 error），留在当前页面重试；
+     * 通行密钥等原生做不了的方式返回 NeedWeb。
+     */
+    fun twoStepVerify(
+        challenge: TwoStepChallenge,
+        values: Map<String, String>,
+        trust: Boolean
+    ): LoginOutcome {
+        if (challenge.requiresWeb) {
+            return LoginOutcome.NeedWeb(challenge.webReason ?: "当前验证方式需要在应用内网页中完成")
+        }
+        val fields = mutableListOf<Pair<String, String>>()
+        challenge.hidden.forEach { (k, v) ->
+            if (k != "_xfToken" && k != "provider" && k != "confirm") fields.add(k to v)
+        }
+        if (challenge.providerId.isNotBlank()) fields.add("provider" to challenge.providerId)
+        fields.add("confirm" to (challenge.hidden["confirm"]?.takeIf { it.isNotBlank() } ?: "1"))
+        if (challenge.token.isNotBlank()) fields.add("_xfToken" to challenge.token)
+        challenge.fields.forEach { f ->
+            fields.add(f.name to (values[f.name] ?: "").trim())
+        }
+        if (trust && challenge.trustSupported) fields.add("trust" to "1")
+        val body = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
+
+        var url = challenge.action.ifBlank { "$BASE/login/two-step" }
+        var isPost = true
+        var step = 0
+        while (step < 6) {
+            step++
+            val builder = Request.Builder().url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+                .header("Referer", challenge.pageUrl.ifBlank { "$BASE/login/two-step" })
+                .header("Origin", BASE)
+            cookie()?.takeIf { it.isNotEmpty() }?.let { builder.header("Cookie", it) }
+            if (isPost) builder.post(body) else builder.get()
+
+            var code = 0
+            var resBody = ""
+            var next: String? = null
+            noRedirect.newCall(builder.build()).execute().use { resp ->
+                code = resp.code
+                resBody = resp.body?.string().orEmpty()
+                val loc = resp.header("Location")
+                if (resp.code in 300..399 && loc != null) {
+                    next = resp.request.url.resolve(loc)?.toString()
+                }
+            }
+            if (code == 468) throw ChallengeRequired(url)
+            if (isLoggedIn()) return LoginOutcome.Ok
+
+            val redirect = next
+            if (redirect != null) {
+                if (!redirect.startsWith(BASE) && !redirect.startsWith("https://minebbs.com/")) {
+                    return LoginOutcome.NeedWeb("验证后跳转到了站外地址，请用应用内网页登录")
+                }
+                // 成功时 Cookie 已在拦截器里写入，上面的 isLoggedIn() 会直接命中；
+                // 还停在这里说明还需要继续走页面（例如回到两步验证页）。
+                url = redirect
+                isPost = false
+                continue
+            }
+
+            val err = ForumParser.loginError(resBody) ?: ForumParser.formError(resBody)
+            if (err != null) {
+                return LoginOutcome.TwoStep(challenge.copy(error = err))
+            }
+            if (code >= 400) {
+                return LoginOutcome.Failed("验证失败（HTTP $code），请重试或改用网页登录")
+            }
+            val parsed = ForumParser.parseTwoStep(resBody, url)
+            if (parsed != null) {
+                return LoginOutcome.TwoStep(
+                    parsed.copy(error = parsed.error ?: "验证码未通过，请检查后重新输入")
+                )
+            }
+            if (resBody.contains("data-template=\"login\"") ||
+                (url.contains("/login") && !isTwoStepUrl(url))
+            ) {
+                return LoginOutcome.Failed("登录已过期，请重新输入账号密码")
+            }
+            return LoginOutcome.Failed("验证结果无法确认，请重试或改用网页登录")
+        }
+        return LoginOutcome.Failed("验证跳转次数过多，请改用应用内网页登录")
     }
 
     fun normalizeUrl(raw: String): String {
@@ -589,6 +731,19 @@ object DataRepo {
         withContext(Dispatchers.IO) {
             MineBbs.login(login, password, remember, token)
         }
+
+    suspend fun twoStepOpen(challenge: TwoStepChallenge, providerId: String): LoginOutcome =
+        withContext(Dispatchers.IO) {
+            MineBbs.twoStepOpen(challenge, providerId)
+        }
+
+    suspend fun twoStepVerify(
+        challenge: TwoStepChallenge,
+        values: Map<String, String>,
+        trust: Boolean
+    ): LoginOutcome = withContext(Dispatchers.IO) {
+        MineBbs.twoStepVerify(challenge, values, trust)
+    }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
         MineBbs.logout()
