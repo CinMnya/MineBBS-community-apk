@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -72,58 +71,12 @@ fun SettingsScreen(onBack: () -> Unit) {
     }
 
     update?.let { r ->
-        val hasNew = r.ok && r.newer
-        AlertDialog(
-            onDismissRequest = { update = null },
-            title = {
-                Text(
-                    when {
-                        hasNew -> "发现新版本 v${r.version.orEmpty()}"
-                        r.ok -> "已是最新版本"
-                        else -> "检查更新失败"
-                    }
-                )
-            },
-            text = {
-                Column {
-                    if (hasNew) {
-                        Text(
-                            text = r.notes?.take(1200)?.takeIf { it.isNotBlank() } ?: "没有填写更新说明。",
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "当前版本 v${AppSettings.appVersion}。点「打开下载页」会用浏览器下载新版 APK，下载后直接覆盖安装即可。",
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text(
-                            text = if (r.ok) "当前版本 v${AppSettings.appVersion} 已经是最新的了。"
-                            else (r.message ?: "检查更新失败，请稍后再试"),
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (hasNew) {
-                    TextButton(onClick = {
-                        val url = r.downloadUrl ?: r.pageUrl
-                        update = null
-                        if (!url.isNullOrBlank()) openExternal(url)
-                    }) { Text("打开下载页") }
-                } else {
-                    TextButton(onClick = { update = null }) { Text("知道了") }
-                }
-            },
-            dismissButton = {
-                if (hasNew) {
-                    TextButton(onClick = { update = null }) { Text("稍后") }
-                }
+        UpdateDialog(
+            result = r,
+            onDismiss = { update = null },
+            onOpenUrl = { url ->
+                update = null
+                openExternal(url)
             }
         )
     }
@@ -269,7 +222,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "当前版本 v${AppSettings.appVersion}，通过 GitHub Release 检查",
+                                text = "当前版本 v${AppSettings.appVersion}，自动选择可用线路",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 2.dp)

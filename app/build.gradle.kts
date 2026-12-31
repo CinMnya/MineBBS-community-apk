@@ -21,8 +21,8 @@ android {
         applicationId = "net.cinmnya.minebbs"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.9.0"
+        versionCode = 13
+        versionName = "0.10.0"
     }
 
     compileOptions {
@@ -81,4 +81,5 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
