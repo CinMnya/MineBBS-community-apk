@@ -1,6 +1,7 @@
 package net.cinmnya.minebbs.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -157,13 +159,17 @@ fun ForumScreen(
                 }
                 if (nodes.isNotEmpty()) {
                     item(key = "nodes") {
+                        val shape = RoundedCornerShape(16.dp)
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .clip(shape)
+                                .background(MaterialTheme.colorScheme.surface, shape)
+                                .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
                         ) {
                             nodes.forEachIndexed { i, node ->
-                                if (i > 0) RowDivider()
+                                if (i > 0) RowDivider(horizontalPadding = 14.dp)
                                 NodeRow(node, onOpenUrl)
                             }
                         }
@@ -213,21 +219,33 @@ fun ForumScreen(
 
 @Composable
 private fun ThreadRow(t: ThreadSummary, onOpenUrl: (String) -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable { onOpenUrl(t.url) }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
             if (t.sticky) {
-                Text(
-                    text = "置顶",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 2.dp, end = 6.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp, end = 6.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
+                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "置顶",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
             }
             if (!t.prefix.isNullOrBlank()) {
                 PrefixTag(t.prefix, Modifier.padding(top = 2.dp))
@@ -237,6 +255,7 @@ private fun ThreadRow(t: ThreadSummary, onOpenUrl: (String) -> Unit) {
                 text = t.title,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -245,7 +264,7 @@ private fun ThreadRow(t: ThreadSummary, onOpenUrl: (String) -> Unit) {
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 4.dp)
+            modifier = Modifier.padding(top = 8.dp)
         ) {
             if (!t.avatar.isNullOrBlank()) {
                 AsyncImage(
@@ -253,7 +272,7 @@ private fun ThreadRow(t: ThreadSummary, onOpenUrl: (String) -> Unit) {
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(20.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
@@ -274,11 +293,10 @@ private fun ThreadRow(t: ThreadSummary, onOpenUrl: (String) -> Unit) {
             if (stat.isNotEmpty()) {
                 Text(
                     text = stat,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
-    RowDivider()
 }

@@ -1,9 +1,9 @@
 package net.cinmnya.minebbs.ui
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -46,21 +48,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
+import net.cinmnya.minebbs.data.DownloadProgress
 import net.cinmnya.minebbs.data.FeaturedResource
+import net.cinmnya.minebbs.data.LoginRequired
 import net.cinmnya.minebbs.data.MineBbs
 import net.cinmnya.minebbs.data.ResourceCategory
 import net.cinmnya.minebbs.data.ResourceData
+import net.cinmnya.minebbs.data.ResourceDownloadOutcome
+import net.cinmnya.minebbs.data.ResourceDownloader
 import net.cinmnya.minebbs.data.ResourceListData
 import net.cinmnya.minebbs.data.ResourceSummary
+import java.util.Locale
 
 /** 资源列表：推荐资源轮播、分类入口、资源条目和翻页。url 为空时使用资源首页。 */
 @Composable
@@ -183,7 +193,6 @@ private fun ResourceListPage(
                 }
                 itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
                     ResourceRow(r, onOpenUrl)
-                    RowDivider()
                 }
                 item(key = "more") {
                     if (nextUrl != null) {
@@ -379,7 +388,6 @@ fun ResourceCategoryScreen(
             ) {
                 itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
                     ResourceRow(r, onOpenUrl)
-                    RowDivider()
                 }
                 item(key = "more") {
                     when {
@@ -413,14 +421,15 @@ fun ResourceCategoryScreen(
 
 @Composable
 private fun FeaturedResourceCard(f: FeaturedResource, onOpenUrl: (String) -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
-            .width(258.dp)
+            .width(266.dp)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable { onOpenUrl(f.url) }
-            .padding(10.dp)
+            .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
@@ -428,8 +437,8 @@ private fun FeaturedResourceCard(f: FeaturedResource, onOpenUrl: (String) -> Uni
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
             Spacer(Modifier.width(9.dp))
@@ -475,11 +484,16 @@ private fun FeaturedResourceCard(f: FeaturedResource, onOpenUrl: (String) -> Uni
 
 @Composable
 fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable { onOpenUrl(r.url) }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top
     ) {
         AsyncImage(
@@ -487,8 +501,8 @@ fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .size(52.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         )
         Spacer(Modifier.width(10.dp))
@@ -562,7 +576,7 @@ fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
                 )
                 if (!r.rating.isNullOrBlank()) {
                     val count = r.ratingCount?.removeSuffix(" 次评分")?.trim()
-                    val ratingText = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFFD98A00)
+                    val ratingText = if (useDarkTheme()) Color(0xFFFFB74D) else Color(0xFFD98A00)
                     Text(
                         text = "★ ${r.rating}" + if (!count.isNullOrBlank()) " ($count)" else "",
                         fontSize = 11.5.sp,
@@ -575,6 +589,12 @@ fun ResourceRow(r: ResourceSummary, onOpenUrl: (String) -> Unit) {
     }
 }
 
+private sealed interface ResourceDownloadUiState {
+    data class Running(val progress: DownloadProgress) : ResourceDownloadUiState
+    data class Done(val saved: ResourceDownloadOutcome.Saved) : ResourceDownloadUiState
+    data class Failed(val message: String, val webUrl: String) : ResourceDownloadUiState
+}
+
 @Composable
 fun ResourceScreen(
     url: String,
@@ -584,7 +604,100 @@ fun ResourceScreen(
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
     val (state, _) = rememberLoad(url, refreshToken) { DataRepo.resource(url) }
-    val dark = isSystemInDarkTheme()
+    val dark = useDarkTheme()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloadState by remember { mutableStateOf<ResourceDownloadUiState?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var activeDownloadUrl by remember { mutableStateOf<String?>(null) }
+    var activeDownloadTitle by remember { mutableStateOf<String?>(null) }
+
+    fun startInAppDownload(dlUrl: String, label: String, resourceTitle: String?) {
+        downloadJob?.cancel()
+        activeDownloadUrl = dlUrl
+        activeDownloadTitle = resourceTitle
+        downloadState = ResourceDownloadUiState.Running(DownloadProgress())
+        downloadJob = scope.launch {
+            try {
+                val outcome = ResourceDownloader.download(
+                    context = context,
+                    url = dlUrl,
+                    referer = url,
+                    fallbackTitle = resourceTitle,
+                    onProgress = { p ->
+                        downloadState = ResourceDownloadUiState.Running(p)
+                    }
+                )
+                when (outcome) {
+                    is ResourceDownloadOutcome.Saved -> {
+                        downloadState = ResourceDownloadUiState.Done(outcome)
+                    }
+                    is ResourceDownloadOutcome.OpenWeb -> {
+                        if (outcome.reason.isNullOrBlank()) {
+                            downloadState = null
+                            onOpenWeb(outcome.url, label)
+                        } else {
+                            downloadState = ResourceDownloadUiState.Failed(outcome.reason, outcome.url)
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                downloadState = null
+            } catch (e: ChallengeRequired) {
+                downloadState = null
+                AuthGate.open(e.url ?: dlUrl)
+            } catch (_: LoginRequired) {
+                downloadState = null
+                AuthGate.requestLogin()
+            } catch (e: Exception) {
+                downloadState = ResourceDownloadUiState.Failed(
+                    message = e.message?.takeIf { it.isNotBlank() } ?: "下载失败",
+                    webUrl = dlUrl
+                )
+            }
+        }
+    }
+
+    downloadState?.let { ds ->
+        ResourceDownloadDialog(
+            state = ds,
+            onCancel = {
+                downloadJob?.cancel()
+                downloadState = null
+            },
+            onRetry = {
+                val dl = activeDownloadUrl
+                if (!dl.isNullOrBlank()) {
+                    startInAppDownload(dl, "下载", activeDownloadTitle)
+                }
+            },
+            onOpenWeb = { webUrl ->
+                downloadJob?.cancel()
+                downloadState = null
+                onOpenWeb(webUrl, "下载")
+            },
+            onOpenFile = { saved ->
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(saved.uri, saved.mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val ok = runCatching { context.startActivity(Intent.createChooser(intent, "打开文件")) }.isSuccess
+                if (!ok) {
+                    downloadState = ResourceDownloadUiState.Failed("没有找到可以打开此文件的应用，文件已保存到 ${saved.locationLabel}", activeDownloadUrl ?: url)
+                }
+            },
+            onShareFile = { saved ->
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = saved.mimeType
+                    putExtra(Intent.EXTRA_STREAM, saved.uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runCatching { context.startActivity(Intent.createChooser(intent, "分享文件")) }
+            },
+            onDismiss = { downloadState = null }
+        )
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -616,7 +729,7 @@ fun ResourceScreen(
                     ) {
                         if (!dl.isNullOrBlank()) {
                             Button(
-                                onClick = { onOpenWeb(dl, r.downloadLabel ?: "下载") },
+                                onClick = { startInAppDownload(dl, r.downloadLabel ?: "下载", r.title) },
                                 modifier = Modifier.weight(1f)
                             ) { Text(r.downloadLabel ?: "下载") }
                         }
@@ -631,4 +744,134 @@ fun ResourceScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ResourceDownloadDialog(
+    state: ResourceDownloadUiState,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenWeb: (String) -> Unit,
+    onOpenFile: (ResourceDownloadOutcome.Saved) -> Unit,
+    onShareFile: (ResourceDownloadOutcome.Saved) -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (state) {
+        is ResourceDownloadUiState.Running -> {
+            val p = state.progress
+            val fraction = if (p.total > 0) (p.downloaded.toFloat() / p.total).coerceIn(0f, 1f) else null
+            AlertDialog(
+                onDismissRequest = {},
+                shape = RoundedCornerShape(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("正在下载", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = p.fileName?.takeIf { it.isNotBlank() } ?: "正在连接下载服务器…",
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        if (fraction != null) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "${formatBytes(p.downloaded)} / ${formatBytes(p.total)}（${(fraction * 100).toInt()}%）",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            if (p.downloaded > 0) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "已下载 ${formatBytes(p.downloaded)}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onCancel) { Text("取消") }
+                }
+            )
+        }
+        is ResourceDownloadUiState.Done -> {
+            val saved = state.saved
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("下载完成", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = saved.fileName,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "大小：${formatBytes(saved.sizeBytes)}\n位置：${saved.locationLabel}",
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onShareFile(saved) }) { Text("分享") }
+                        TextButton(onClick = { onOpenFile(saved) }) { Text("打开文件") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("关闭") }
+                }
+            )
+        }
+        is ResourceDownloadUiState.Failed -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("下载提示", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        text = state.message,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onOpenWeb(state.webUrl) }) { Text("用网页打开") }
+                        TextButton(onClick = onRetry) { Text("重试") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("关闭") }
+                }
+            )
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format(Locale.US, "%.2f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

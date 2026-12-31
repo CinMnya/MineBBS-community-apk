@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,6 +35,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,45 +62,66 @@ import net.cinmnya.minebbs.data.SearchOutcome
 
 private val SEARCH_TYPES = listOf("" to "全部", "post" to "主题", "resource" to "资源")
 
-private sealed interface SearchState {
+sealed interface SearchState {
     data object Idle : SearchState
     data object Loading : SearchState
     data class Done(val outcome: SearchOutcome) : SearchState
     data class Failed(val message: String, val webUrl: String) : SearchState
 }
 
+/** 保存在导航栈里的搜索会话，点进结果再返回时保留关键词、结果列表和滚动位置。 */
+class SearchSession {
+    var input by mutableStateOf("")
+    var query by mutableStateOf("")
+    var segment by mutableIntStateOf(0)
+    var tick by mutableIntStateOf(0)
+    var state by mutableStateOf<SearchState>(SearchState.Idle)
+    var scrollIndex by mutableIntStateOf(0)
+    var scrollOffset by mutableIntStateOf(0)
+    var lastLoadedKey: Triple<String, Int, Int>? = null
+    var lastGate: Int = -1
+}
+
 @Composable
 fun SearchScreen(
+    session: SearchSession = remember { SearchSession() },
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenWeb: (String, String) -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    var segment by remember { mutableIntStateOf(0) }
-    var tick by remember { mutableIntStateOf(0) }
-    var state by remember { mutableStateOf<SearchState>(SearchState.Idle) }
     val gate = AuthGate.finished.value
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
     fun submit() {
-        val q = input.trim()
+        val q = session.input.trim()
         if (q.isEmpty()) return
         keyboard?.hide()
-        if (q == query) tick++ else query = q
+        session.scrollIndex = 0
+        session.scrollOffset = 0
+        if (q == session.query) session.tick++ else session.query = q
     }
 
-    LaunchedEffect(query, segment, tick, gate) {
-        if (query.isBlank()) {
-            state = SearchState.Idle
+    LaunchedEffect(session.query, session.segment, session.tick, gate) {
+        if (session.query.isBlank()) {
+            session.state = SearchState.Idle
+            session.lastLoadedKey = null
             return@LaunchedEffect
         }
-        state = SearchState.Loading
-        state = try {
-            val r = DataRepo.search(query, SEARCH_TYPES[segment].first)
-            if (r.ok) SearchState.Done(r)
-            else SearchState.Failed(r.message ?: "搜索失败", r.resultUrl ?: "${MineBbs.BASE}/search/")
+        val key = Triple(session.query, session.segment, session.tick)
+        if (session.state is SearchState.Done && session.lastLoadedKey == key && session.lastGate == gate) {
+            return@LaunchedEffect
+        }
+        session.state = SearchState.Loading
+        session.state = try {
+            val r = DataRepo.search(session.query, SEARCH_TYPES[session.segment].first)
+            if (r.ok) {
+                session.lastLoadedKey = key
+                session.lastGate = gate
+                SearchState.Done(r)
+            } else {
+                SearchState.Failed(r.message ?: "搜索失败", r.resultUrl ?: "${MineBbs.BASE}/search/")
+            }
         } catch (e: ChallengeRequired) {
             AuthGate.open(e.url)
             SearchState.Failed("需要完成安全验证", "${MineBbs.BASE}/search/")
@@ -109,7 +133,9 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
+        if (session.query.isBlank()) {
+            runCatching { focus.requestFocus() }
+        }
     }
 
     Column(
@@ -130,8 +156,8 @@ fun SearchScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
+                value = session.input,
+                onValueChange = { session.input = it },
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focus),
@@ -147,18 +173,24 @@ fun SearchScreen(
             }
         }
         TabRow(
-            selectedTabIndex = segment,
+            selectedTabIndex = session.segment,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             SEARCH_TYPES.forEachIndexed { i, (_, label) ->
                 Tab(
-                    selected = segment == i,
-                    onClick = { segment = i },
+                    selected = session.segment == i,
+                    onClick = {
+                        if (session.segment != i) {
+                            session.scrollIndex = 0
+                            session.scrollOffset = 0
+                            session.segment = i
+                        }
+                    },
                     text = { Text(label) }
                 )
             }
         }
-        when (val s = state) {
+        when (val s = session.state) {
             SearchState.Idle -> SearchHint("输入关键词，搜索 MineBBS 的主题和资源")
             SearchState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -178,11 +210,11 @@ fun SearchScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { tick++ }) { Text("重试") }
+                    Button(onClick = { session.tick++ }) { Text("重试") }
                     OutlinedButton(onClick = { onOpenWeb(s.webUrl, "搜索") }) { Text("用网页搜索") }
                 }
             }
-            is SearchState.Done -> SearchResultList(s.outcome, onOpenUrl, onOpenWeb)
+            is SearchState.Done -> SearchResultList(s.outcome, session, onOpenUrl, onOpenWeb)
         }
     }
 }
@@ -190,6 +222,7 @@ fun SearchScreen(
 @Composable
 private fun SearchResultList(
     outcome: SearchOutcome,
+    session: SearchSession,
     onOpenUrl: (String) -> Unit,
     onOpenWeb: (String, String) -> Unit
 ) {
@@ -214,7 +247,18 @@ private fun SearchResultList(
         }
         return
     }
+    val listState: LazyListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = session.scrollIndex,
+        initialFirstVisibleItemScrollOffset = session.scrollOffset
+    )
+    DisposableEffect(listState) {
+        onDispose {
+            session.scrollIndex = listState.firstVisibleItemIndex
+            session.scrollOffset = listState.firstVisibleItemScrollOffset
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {

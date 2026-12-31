@@ -383,6 +383,13 @@ data class MemberTab(
     val url: String
 )
 
+data class MemberPost(
+    val author: String,
+    val avatar: String?,
+    val date: String?,
+    val body: String
+)
+
 data class MemberData(
     val name: String,
     val avatar: String?,
@@ -395,7 +402,9 @@ data class MemberData(
     val stats: List<MemberStat>,
     val tabs: List<MemberTab>,
     val messageUrl: String?,
-    val url: String
+    val url: String,
+    val bannerUrl: String? = null,
+    val profilePosts: List<MemberPost> = emptyList()
 )
 
 data class SelectOption(
@@ -555,6 +564,7 @@ data class ModeratorSubPageData(
     val title: String,
     val url: String,
     val rows: List<ModTableRow> = emptyList(),
+    val sections: List<ModSection> = emptyList(),
     val simpleItems: List<SimpleItem> = emptyList(),
     val emptyMessage: String? = null,
     val nextPageUrl: String? = null,

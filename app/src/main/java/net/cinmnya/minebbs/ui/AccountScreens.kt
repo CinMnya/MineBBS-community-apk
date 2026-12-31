@@ -1,6 +1,7 @@
 package net.cinmnya.minebbs.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -235,11 +236,31 @@ fun MeTabScreen(
     if (confirmLogout) {
         AlertDialog(
             onDismissRequest = { if (!loggingOut) confirmLogout = false },
-            title = { Text("退出登录") },
-            text = { Text("退出后需要重新登录才能发帖、查看消息，本机保存的这个账号也会一并移除。确定退出吗？") },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "退出登录",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    "退出后需要重新登录才能发帖、查看消息，本机保存的这个账号也会一并移除。确定退出吗？",
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
             confirmButton = {
-                TextButton(
+                Button(
                     enabled = !loggingOut,
+                    shape = RoundedCornerShape(50),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    ),
                     onClick = {
                         loggingOut = true
                         scope.launch {
@@ -254,7 +275,9 @@ fun MeTabScreen(
                 ) { Text(if (loggingOut) "正在退出…" else "退出") }
             },
             dismissButton = {
-                TextButton(enabled = !loggingOut, onClick = { confirmLogout = false }) { Text("取消") }
+                TextButton(enabled = !loggingOut, onClick = { confirmLogout = false }) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         )
     }
@@ -323,86 +346,119 @@ fun MeTabScreen(
                         Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
+                        val heroShape = RoundedCornerShape(16.dp)
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
-                                .padding(horizontal = 16.dp, vertical = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(heroShape)
+                                .background(MaterialTheme.colorScheme.surface, heroShape)
+                                .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, heroShape)
+                                .clickable(enabled = !info.profileUrl.isNullOrBlank()) {
+                                    info.profileUrl?.let(onOpenUrl)
+                                }
+                                .padding(horizontal = 18.dp, vertical = 20.dp)
                         ) {
-                            val avatar = info.avatar
-                            if (!avatar.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = avatar,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Person,
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val avatar = info.avatar
+                                if (!avatar.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = avatar,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .border(2.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Person,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = info.username?.takeIf { it.isNotBlank() } ?: "MineBBS 用户",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Black,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (info.isModerator) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "版主",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "个人主页与发帖记录 ›",
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = info.username?.takeIf { it.isNotBlank() } ?: "MineBBS 用户",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        info.profileUrl?.takeIf { it.isNotBlank() }?.let { profileUrl ->
-                            EntryRow("我的资料", "查看个人主页与发帖记录") { onOpenUrl(profileUrl) }
-                            RowDivider()
-                        }
+
                         if (info.isModerator) {
-                            EntryRow(
-                                title = "版主面板",
-                                subtitle = "仪表盘、用户数据与版主日志"
-                            ) {
-                                onOpenUrl(info.moderatorPanelUrl ?: "${MineBbs.BASE}/moderatorpanel/")
+                            EntryGroupCard {
+                                EntryRow(
+                                    title = "版主面板",
+                                    subtitle = "仪表盘、用户数据与版主日志"
+                                ) {
+                                    onOpenUrl(info.moderatorPanelUrl ?: "${MineBbs.BASE}/moderatorpanel/")
+                                }
+                                RowDivider(horizontalPadding = 16.dp)
+                                val queueSub = if (info.approvalQueueCount > 0) {
+                                    "当前有 ${info.approvalQueueCount} 项待审批"
+                                } else {
+                                    "审核待批准的主题、回复与资源"
+                                }
+                                EntryRow(
+                                    title = if (info.approvalQueueCount > 0) "审批队列（${info.approvalQueueCount}）" else "审批队列",
+                                    subtitle = queueSub
+                                ) {
+                                    onOpenUrl(info.approvalQueueUrl ?: "${MineBbs.BASE}/approval-queue/")
+                                }
                             }
-                            RowDivider()
-                            val queueSub = if (info.approvalQueueCount > 0) {
-                                "当前有 ${info.approvalQueueCount} 项待审批"
-                            } else {
-                                "审核待批准的主题、回复与资源"
-                            }
-                            EntryRow(
-                                title = if (info.approvalQueueCount > 0) "审批队列（${info.approvalQueueCount}）" else "审批队列",
-                                subtitle = queueSub
-                            ) {
-                                onOpenUrl(info.approvalQueueUrl ?: "${MineBbs.BASE}/approval-queue/")
-                            }
-                            RowDivider()
                         }
-                        EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
-                        RowDivider()
-                        EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
-                        RowDivider()
-                        EntryRow("关于", "版本、检查更新、致谢与开源信息") { onAbout() }
-                        RowDivider()
-                        EntryRow("退出登录") { confirmLogout = true }
-                        Spacer(Modifier.height(20.dp))
+
+                        EntryGroupCard {
+                            EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
+                            RowDivider(horizontalPadding = 16.dp)
+                            EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
+                        }
+
+                        EntryGroupCard {
+                            EntryRow("关于", "版本、检查更新、致谢与开源信息") { onAbout() }
+                            RowDivider(horizontalPadding = 16.dp)
+                            EntryRow("退出登录", isDanger = true) { confirmLogout = true }
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
                 else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -414,11 +470,65 @@ fun MeTabScreen(
 }
 
 @Composable
-private fun EntryRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+private fun MeTile(
+    title: String,
+    badge: String,
+    accent: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface, shape)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = badge,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Black,
+            color = if (accent) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = title,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun EntryGroupCard(content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun EntryRow(
+    title: String,
+    subtitle: String? = null,
+    isDanger: Boolean = false,
+    onClick: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -427,7 +537,8 @@ private fun EntryRow(title: String, subtitle: String? = null, onClick: () -> Uni
             Text(
                 text = title,
                 fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface
+                fontWeight = FontWeight.Medium,
+                color = if (isDanger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -440,8 +551,8 @@ private fun EntryRow(title: String, subtitle: String? = null, onClick: () -> Uni
         }
         Text(
             text = "›",
-            fontSize = 22.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            fontSize = 20.sp,
+            color = if (isDanger) MaterialTheme.colorScheme.error.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
         )
     }
 }

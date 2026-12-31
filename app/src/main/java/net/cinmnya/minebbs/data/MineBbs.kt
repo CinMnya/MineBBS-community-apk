@@ -6,8 +6,11 @@ import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -657,9 +660,12 @@ object MineBbs {
         val err = ForumParser.formError(res.body)
         if (err != null) return FormResult(false, err, null, needWeb = true)
 
+        val visibleBody = res.body
+            .replace(Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
+            .replace(Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
         val successText = Regex(
             """(?:class="[^"]*(?:blockMessage--success|flashMessage--success|alert--success)[^"]*"[^>]*>([^<]{2,200}))|((?:[^<>]{0,30})(?:成功|已发送|已注册|已提交|请查收)(?:[^<>]{0,40}))"""
-        ).find(res.body)?.groupValues?.filter { it.isNotBlank() }?.lastOrNull()
+        ).find(visibleBody)?.groupValues?.filter { it.isNotBlank() }?.lastOrNull()
             ?.let { ForumParser.plainText(it) }
 
         val sameForm = runCatching { ForumParser.parseGenericForm(res.body, res.finalUrl) }.getOrNull()
@@ -675,7 +681,74 @@ object MineBbs {
         if (Regex("""^/resources/[^/]+/?$""").matches(finalPath)) {
             return FormResult(true, "发布成功", res.finalUrl)
         }
+        if (form.pageUrl.contains("/moderatorpanel/user/search") || form.action.contains("/moderatorpanel/user/list")) {
+            val parsed = runCatching {
+                ForumParser.parseModeratorSubPage(res.body, res.finalUrl, "搜索结果")
+            }.getOrNull()
+            if (parsed != null && (parsed.rows.isNotEmpty() || parsed.sections.isNotEmpty() || parsed.simpleItems.isNotEmpty())) {
+                DataRepo.cacheModSubPage(res.finalUrl, parsed)
+            }
+            return FormResult(true, "搜索完成", res.finalUrl)
+        }
         return FormResult(true, successText ?: "提交成功", res.finalUrl.takeIf { it != form.pageUrl })
+    }
+
+    /** 上传自定义头像到 /account/avatar。 */
+    fun uploadAvatar(
+        token: String,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String
+    ): FormResult {
+        if (token.isBlank()) return FormResult(false, "缺少校验参数，请刷新后重试", null, needWeb = true)
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("_xfToken", token)
+            .addFormDataPart("use_custom", "1")
+            .addFormDataPart("avatar_crop_x", "0")
+            .addFormDataPart("avatar_crop_y", "0")
+            .addFormDataPart(
+                "upload",
+                fileName.ifBlank { "avatar.jpg" },
+                bytes.toRequestBody(mimeType.ifBlank { "image/jpeg" }.toMediaTypeOrNull())
+            )
+            .build()
+        val req = Request.Builder()
+            .url("$BASE/account/avatar")
+            .header("User-Agent", userAgent)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+            .header("Referer", "$BASE/account/avatar")
+            .header("Origin", BASE)
+            .apply { cookie()?.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
+            .post(body)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val respBody = resp.body.string()
+            if (resp.code == 468) throw ChallengeRequired("$BASE/account/avatar")
+            if (resp.request.url.toString().contains("/login")) {
+                return FormResult(false, "登录已失效，请重新登录", null)
+            }
+            val err = ForumParser.formError(respBody)
+            if (err != null) return FormResult(false, err, null, needWeb = true)
+            if (!resp.isSuccessful) return FormResult(false, "上传失败（HTTP ${resp.code}）", null, needWeb = true)
+            return FormResult(true, "头像已更新", null)
+        }
+    }
+
+    /** 删除当前自定义头像。 */
+    fun deleteAvatar(token: String): FormResult {
+        if (token.isBlank()) return FormResult(false, "缺少校验参数，请刷新后重试", null, needWeb = true)
+        val res = submitForm(
+            "$BASE/account/avatar",
+            listOf("_xfToken" to token, "delete_avatar" to "1"),
+            "$BASE/account/avatar"
+        )
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.code >= 400) return FormResult(false, "删除失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(true, "头像已删除", null)
     }
 
     /** 保存账户详情。 */
@@ -688,6 +761,28 @@ object MineBbs {
         if (err != null) return FormResult(false, err, null, needWeb = true)
         if (res.code >= 400) return FormResult(false, "保存失败（HTTP ${res.code}）", null, needWeb = true)
         return FormResult(true, "账户详情已保存", null)
+    }
+
+    /** 版主面板：直接按用户名/邮箱搜索用户，POST /moderatorpanel/user/list 并立即解析结果列表。 */
+    fun searchModUsers(
+        token: String,
+        username: String,
+        exactMatch: Boolean = false,
+        email: String = ""
+    ): ModeratorSubPageData {
+        if (token.isBlank()) throw IOException("缺少校验参数，请刷新页面重试")
+        val fields = mutableListOf(
+            "_xfToken" to token,
+            "criteria[username][name]" to username.trim(),
+            "criteria[email][address]" to email.trim()
+        )
+        if (exactMatch) fields.add("criteria[username][exact_match]" to "1")
+        val res = submitForm("$BASE/moderatorpanel/user/list", fields, "$BASE/moderatorpanel/user/search")
+        if (res.finalUrl.contains("/login")) throw LoginRequired()
+        val err = ForumParser.formError(res.body)
+        if (err != null) throw IOException(err)
+        if (res.code >= 400) throw HttpError(res.code)
+        return ForumParser.parseModeratorSubPage(res.body, res.finalUrl, "搜索结果")
     }
 
     /** 提交审批队列中的审核决定。 */
@@ -752,9 +847,19 @@ object MineBbs {
 
 object DataRepo {
     private var homeCache: HomeData? = null
+    private var accountCache: AccountInfo? = null
+    private var modSubPageCache: Pair<String, ModeratorSubPageData>? = null
 
     fun clear() {
         homeCache = null
+        accountCache = null
+        modSubPageCache = null
+    }
+
+    fun cachedAccount(): AccountInfo? = accountCache
+
+    fun cacheModSubPage(url: String, data: ModeratorSubPageData) {
+        modSubPageCache = url to data
     }
 
     suspend fun home(force: Boolean = false): HomeData = withContext(Dispatchers.IO) {
@@ -810,8 +915,12 @@ object DataRepo {
         MineBbs.logout()
     }
 
-    suspend fun account(): AccountInfo = withContext(Dispatchers.IO) {
-        ForumParser.parseAccount(MineBbs.get("${MineBbs.BASE}/account/"))
+    suspend fun account(force: Boolean = false): AccountInfo = withContext(Dispatchers.IO) {
+        val cached = accountCache
+        if (!force && cached != null) return@withContext cached
+        val info = ForumParser.parseAccount(MineBbs.get("${MineBbs.BASE}/account/"))
+        accountCache = info
+        info
     }
 
     suspend fun alerts(): List<AlertItem> = withContext(Dispatchers.IO) {
@@ -834,6 +943,19 @@ object DataRepo {
 
     suspend fun accountDetails(): AccountDetails = withContext(Dispatchers.IO) {
         ForumParser.parseAccountDetails(MineBbs.get("${MineBbs.BASE}/account/account-details"))
+    }
+
+    suspend fun uploadAvatar(
+        token: String,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.uploadAvatar(token, bytes, fileName, mimeType)
+    }
+
+    suspend fun deleteAvatar(token: String): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.deleteAvatar(token)
     }
 
     suspend fun saveAccountDetails(
@@ -892,10 +1014,26 @@ object DataRepo {
             ForumParser.parseModeratorPanel(MineBbs.get(url))
         }
 
-    suspend fun moderatorSubPage(url: String, fallbackTitle: String = "版主页面"): ModeratorSubPageData =
+    suspend fun moderatorSubPage(url: String, fallbackTitle: String = "版主页面", force: Boolean = false): ModeratorSubPageData =
         withContext(Dispatchers.IO) {
+            if (!force) {
+                val cached = modSubPageCache
+                if (cached != null && cached.first == url) {
+                    modSubPageCache = null
+                    return@withContext cached.second
+                }
+            }
             ForumParser.parseModeratorSubPage(MineBbs.get(url), url, fallbackTitle)
         }
+
+    suspend fun searchModUsers(
+        token: String,
+        username: String,
+        exactMatch: Boolean = false,
+        email: String = ""
+    ): ModeratorSubPageData = withContext(Dispatchers.IO) {
+        MineBbs.searchModUsers(token, username, exactMatch, email)
+    }
 
     suspend fun approvalQueue(url: String = "${MineBbs.BASE}/approval-queue/"): ApprovalQueueData =
         withContext(Dispatchers.IO) {

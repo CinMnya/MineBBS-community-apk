@@ -63,6 +63,7 @@ fun AccountsScreen(
     var accounts by remember { mutableStateOf(AccountStore.list()) }
     var currentId by remember { mutableStateOf(AccountStore.currentId()) }
     val gate = AuthGate.finished.value
+    var loggedIn by remember { mutableStateOf(MineBbs.isLoggedIn()) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<SavedAccount?>(null) }
@@ -72,10 +73,11 @@ fun AccountsScreen(
     androidx.compose.runtime.LaunchedEffect(gate) {
         accounts = AccountStore.list()
         currentId = AccountStore.currentId()
+        loggedIn = MineBbs.isLoggedIn()
     }
 
     fun switchTo(acc: SavedAccount) {
-        if (busyId != null || acc.id == currentId) return
+        if (busyId != null || (MineBbs.isLoggedIn() && acc.id == currentId)) return
         busyId = acc.id
         error = null
         scope.launch {
@@ -147,7 +149,7 @@ fun AccountsScreen(
                 }
             }
             items(accounts, key = { it.id }) { acc ->
-                val active = acc.id == currentId
+                val active = loggedIn && acc.id == currentId
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

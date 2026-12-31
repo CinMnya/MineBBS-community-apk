@@ -203,7 +203,7 @@ fun ConversationScreen(
             title = d?.title?.takeIf { it.isNotBlank() } ?: "私信",
             onBack = onBack,
             actions = {
-                TextButton(onClick = onOpenWeb) { Text("用网页") }
+                OpenWebAction(onClick = onOpenWeb)
                 RefreshAction { reloadTick++ }
             }
         )

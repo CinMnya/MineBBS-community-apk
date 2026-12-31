@@ -33,6 +33,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -66,12 +67,13 @@ import net.cinmnya.minebbs.data.ModeratorPanelData
 @Composable
 fun ModeratorPanelScreen(
     url: String = "${MineBbs.BASE}/moderatorpanel/",
+    tabState: MutableIntState = remember { mutableIntStateOf(0) },
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenWeb: (String, String) -> Unit
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by tabState
     val (state, _) = rememberLoad(url, refreshToken) { DataRepo.moderatorPanel(url) }
 
     Column(
@@ -85,7 +87,7 @@ fun ModeratorPanelScreen(
             title = title,
             onBack = onBack,
             actions = {
-                TextButton(onClick = { onOpenWeb(url, title) }) { Text("用网页") }
+                OpenWebAction { onOpenWeb(url, title) }
                 RefreshAction { refreshToken++ }
             }
         )
@@ -371,7 +373,7 @@ fun ModeratorSubPageScreen(
     var currentUrl by remember(url) { mutableStateOf(url) }
     var refreshToken by remember { mutableIntStateOf(0) }
     val (state, _) = rememberLoad(currentUrl, refreshToken) {
-        DataRepo.moderatorSubPage(currentUrl, fallbackTitle)
+        DataRepo.moderatorSubPage(currentUrl, fallbackTitle, force = refreshToken > 0)
     }
 
     Column(
@@ -385,12 +387,12 @@ fun ModeratorSubPageScreen(
             title = title,
             onBack = onBack,
             actions = {
-                TextButton(onClick = { onOpenWeb(currentUrl, title) }) { Text("用网页") }
+                OpenWebAction { onOpenWeb(currentUrl, title) }
                 RefreshAction { refreshToken++ }
             }
         )
         StateHost(state, onRetry = { refreshToken++ }) { page ->
-            if (page.rows.isEmpty() && page.simpleItems.isEmpty()) {
+            if (page.rows.isEmpty() && page.sections.isEmpty() && page.simpleItems.isEmpty()) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -422,6 +424,45 @@ fun ModeratorSubPageScreen(
                         ) { _, row ->
                             ModTableRowCard(row = row, onOpenUrl = onOpenUrl)
                             RowDivider()
+                        }
+                    } else if (page.sections.isNotEmpty()) {
+                        page.sections.forEachIndexed { secIdx, section ->
+                            item(key = "sub-sec-hdr-$secIdx") {
+                                SectionHeader(section.title)
+                            }
+                            itemsIndexed(
+                                section.rows,
+                                key = { i, r -> "sub-sec-$secIdx-$i-${r.primary}" }
+                            ) { _, row ->
+                                if (row.cells.isEmpty() && row.actionUrl.isNullOrBlank() && !row.actionLabel.isNullOrBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .clickable(enabled = !row.primaryUrl.isNullOrBlank()) {
+                                                row.primaryUrl?.let(onOpenUrl)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = row.primary,
+                                            fontSize = 14.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = row.actionLabel,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else {
+                                    ModTableRowCard(row = row, onOpenUrl = onOpenUrl)
+                                }
+                                RowDivider()
+                            }
                         }
                     } else {
                         itemsIndexed(
@@ -515,7 +556,7 @@ fun ApprovalQueueScreen(
             title = title,
             onBack = onBack,
             actions = {
-                TextButton(onClick = { onOpenWeb(url, title) }) { Text("用网页") }
+                OpenWebAction { onOpenWeb(url, title) }
                 RefreshAction { refreshToken++ }
             }
         )
@@ -779,6 +820,177 @@ private fun ApprovalItemCard(
                     .fillMaxWidth()
                     .padding(top = 6.dp)
             )
+        }
+    }
+}
+
+@Composable
+fun ModeratorUserSearchScreen(
+    url: String = "${MineBbs.BASE}/moderatorpanel/user/search",
+    onBack: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onOpenWeb: (String, String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val (formState, reload) = rememberLoad(url) { DataRepo.genericForm(url) }
+    var username by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var exactMatch by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<net.cinmnya.minebbs.data.ModeratorSubPageData?>(null) }
+
+    fun doSearch(token: String) {
+        if (searching) return
+        searching = true
+        error = null
+        scope.launch {
+            try {
+                result = DataRepo.searchModUsers(
+                    token = token,
+                    username = username,
+                    exactMatch = exactMatch,
+                    email = email
+                )
+            } catch (e: ChallengeRequired) {
+                AuthGate.open(e.url)
+                error = "需要完成安全验证"
+            } catch (e: Exception) {
+                error = e.message?.takeIf { it.isNotBlank() } ?: "搜索失败"
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+    ) {
+        TopBar(
+            title = "搜索用户",
+            onBack = onBack,
+            actions = {
+                OpenWebAction { onOpenWeb(url, "搜索用户") }
+            }
+        )
+        when (val fs = formState) {
+            is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            is LoadState.Error -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(fs.message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = reload) { Text("重试") }
+                }
+            }
+            is LoadState.Ok -> {
+                val token = fs.value.hidden["_xfToken"].orEmpty()
+                Column(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text("用户名") },
+                            placeholder = { Text("输入要查找的用户名") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("邮箱（可选）") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = exactMatch,
+                                onClick = { exactMatch = !exactMatch },
+                                label = { Text("完全匹配") }
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Button(
+                                enabled = !searching,
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = { doSearch(token) }
+                            ) {
+                                if (searching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Text("搜索")
+                                }
+                            }
+                        }
+                        if (error != null) {
+                            Text(
+                                text = error.orEmpty(),
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    RowDivider()
+
+                    val r = result
+                    if (r == null) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "输入用户名或邮箱后点击搜索",
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (r.rows.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = r.emptyMessage ?: "没有找到匹配的用户",
+                                fontSize = 13.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            item(key = "count") {
+                                Text(
+                                    text = "共找到 ${r.rows.size} 位用户",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                r.rows,
+                                key = { i, row -> "u-$i-${row.primaryUrl.orEmpty()}-${row.primary}" }
+                            ) { _, row ->
+                                ModTableRowCard(row = row, onOpenUrl = onOpenUrl)
+                                RowDivider(horizontalPadding = 14.dp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
