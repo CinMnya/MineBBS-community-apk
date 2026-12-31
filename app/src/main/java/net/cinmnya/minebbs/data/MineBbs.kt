@@ -667,6 +667,37 @@ object MineBbs {
         return FormResult(true, "账户详情已保存", null)
     }
 
+    /** 提交审批队列中的审核决定。 */
+    fun submitApprovalQueue(
+        queue: ApprovalQueueData,
+        decisions: Map<String, String>,
+        reasons: Map<String, String> = emptyMap()
+    ): FormResult {
+        if (queue.token.isBlank()) return FormResult(false, "缺少校验参数，请刷新后重试", null, needWeb = true)
+        val fields = mutableListOf<Pair<String, String>>("_xfToken" to queue.token)
+        queue.hidden.forEach { (k, v) -> if (k != "_xfToken") fields.add(k to v) }
+        decisions.forEach { (name, value) -> fields.add(name to value) }
+        reasons.forEach { (name, value) -> if (value.isNotBlank()) fields.add(name to value) }
+        val res = submitForm(queue.action, fields, "$BASE/approval-queue/")
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.code >= 400) return FormResult(false, "提交失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(true, "审批操作已提交", null)
+    }
+
+    /** 执行帖子版主快捷切换操作（如置顶/取消置顶、关闭/开放主题）。 */
+    fun performModSwitch(actionUrl: String, token: String, referer: String): FormResult {
+        if (token.isBlank()) return FormResult(false, "缺少校验参数，请刷新页面后重试", null, needWeb = true)
+        val fields = listOf("_xfToken" to token)
+        val res = submitForm(actionUrl, fields, referer)
+        if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
+        val err = ForumParser.formError(res.body)
+        if (err != null) return FormResult(false, err, null, needWeb = true)
+        if (res.code >= 400) return FormResult(false, "操作失败（HTTP ${res.code}）", null, needWeb = true)
+        return FormResult(true, "操作已完成", null)
+    }
+
     /** 同步 GET 一个论坛页面；Cookie 与 WebView 共享。Swift/锁屏线程外调用。 */
     fun get(url: String): String {
         val full = normalizeUrl(url)
@@ -831,6 +862,34 @@ object DataRepo {
     suspend fun submitGenericForm(form: GenericForm, values: Map<String, String>): FormResult =
         withContext(Dispatchers.IO) {
             MineBbs.submitGenericForm(form, values)
+        }
+
+    suspend fun moderatorPanel(url: String = "${MineBbs.BASE}/moderatorpanel/"): ModeratorPanelData =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseModeratorPanel(MineBbs.get(url))
+        }
+
+    suspend fun moderatorSubPage(url: String, fallbackTitle: String = "版主页面"): ModeratorSubPageData =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseModeratorSubPage(MineBbs.get(url), url, fallbackTitle)
+        }
+
+    suspend fun approvalQueue(url: String = "${MineBbs.BASE}/approval-queue/"): ApprovalQueueData =
+        withContext(Dispatchers.IO) {
+            ForumParser.parseApprovalQueue(MineBbs.get(url))
+        }
+
+    suspend fun submitApprovalQueue(
+        queue: ApprovalQueueData,
+        decisions: Map<String, String>,
+        reasons: Map<String, String> = emptyMap()
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.submitApprovalQueue(queue, decisions, reasons)
+    }
+
+    suspend fun performModSwitch(actionUrl: String, token: String, referer: String): FormResult =
+        withContext(Dispatchers.IO) {
+            MineBbs.performModSwitch(actionUrl, token, referer)
         }
 
     suspend fun search(keywords: String, type: String): SearchOutcome = withContext(Dispatchers.IO) {

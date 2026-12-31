@@ -57,6 +57,9 @@ sealed interface Route {
     data object Accounts : Route
     data object ResourceChooser : Route
     data object Settings : Route
+    data class ModeratorPanel(val url: String = "${MineBbs.BASE}/moderatorpanel/") : Route
+    data class ApprovalQueue(val url: String = "${MineBbs.BASE}/approval-queue/") : Route
+    data class ModeratorSubPage(val url: String, val title: String) : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -119,6 +122,70 @@ fun AppRoot() {
         }
         if (Regex("""^/account/account-details/?$""").matches(rest)) {
             stack.add(Route.AccountDetails)
+            return
+        }
+        if (Regex("""^/moderatorpanel/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.ModeratorPanel(clean))
+            return
+        }
+        if (Regex("""^/approval-queue/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.ApprovalQueue(clean))
+            return
+        }
+        if (Regex("""^/moderatorpanel/user/search(?:[/?#]|$)""").containsMatchIn(rest)) {
+            stack.add(Route.GenericForm(clean, "搜索用户"))
+            return
+        }
+        if (rest.startsWith("/moderatorpanel/") || rest.startsWith("/approval-queue/")) {
+            stack.add(Route.ModeratorSubPage(clean, "版主工具"))
+            return
+        }
+        if (Regex("""^/members/\d+/ban(?:[/?#]|$)""").containsMatchIn(rest)) {
+            stack.add(Route.GenericForm(clean, "编辑封禁"))
+            return
+        }
+        if (rest.startsWith("/spam-cleaner/")) {
+            stack.add(Route.GenericForm(clean, "垃圾信息清理"))
+            return
+        }
+        val threadMod = Regex("""^/threads/[^/?#]+/(edit|change-type|feature|delete|move|reply-bans|moderator-actions)(?:[/?#]|$)""").find(rest)
+        if (threadMod != null) {
+            val action = threadMod.groupValues[1]
+            val title = when (action) {
+                "edit" -> "编辑主题"
+                "change-type" -> "更改主题类型"
+                "feature" -> "推荐主题"
+                "delete" -> "删除主题"
+                "move" -> "移动主题"
+                "reply-bans" -> "禁止回复"
+                "moderator-actions" -> "版主操作"
+                else -> "主题管理"
+            }
+            if (action == "moderator-actions") {
+                stack.add(Route.ModeratorSubPage(clean, title))
+            } else {
+                stack.add(Route.GenericForm(clean, title))
+            }
+            return
+        }
+        val postMod = Regex("""^/posts/\d+/(edit|delete|warn|ip|undelete|approve|unapprove)(?:[/?#]|$)""").find(rest)
+        if (postMod != null) {
+            val action = postMod.groupValues[1]
+            val title = when (action) {
+                "edit" -> "编辑回复"
+                "delete" -> "删除回复"
+                "warn" -> "违规警告"
+                "ip" -> "IP 信息"
+                "undelete" -> "恢复回复"
+                "approve" -> "批准回复"
+                "unapprove" -> "取消批准"
+                else -> "回复管理"
+            }
+            if (action == "ip") {
+                stack.add(Route.ModeratorSubPage(clean, title))
+            } else {
+                stack.add(Route.GenericForm(clean, title))
+            }
             return
         }
         val dm = Regex("""^/(?:direct-messages|conversations)/([^/?#]+)""").find(rest)
@@ -304,6 +371,25 @@ fun AppRoot() {
                     onBack = pop,
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { stack.add(Route.Web("${MineBbs.BASE}/account/", "账户设置")) }
+                )
+                is Route.ModeratorPanel -> ModeratorPanelScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
+                )
+                is Route.ApprovalQueue -> ApprovalQueueScreen(
+                    url = route.url,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
+                )
+                is Route.ModeratorSubPage -> ModeratorSubPageScreen(
+                    url = route.url,
+                    fallbackTitle = route.title,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
                 )
                 is Route.Resource -> ResourceScreen(
                     url = route.url,

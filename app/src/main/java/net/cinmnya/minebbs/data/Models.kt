@@ -109,6 +109,13 @@ data class ForumData(
     val isCategory: Boolean = false
 )
 
+data class ModAction(
+    val label: String,
+    val url: String,
+    val isSwitch: Boolean = false,
+    val isOverlay: Boolean = false
+)
+
 data class Post(
     val id: String,
     val author: String,
@@ -118,7 +125,8 @@ data class Post(
     val floor: String?,
     val bodyHtml: String,
     val reactions: String?,
-    val isStarter: Boolean
+    val isStarter: Boolean,
+    val modActions: List<ModAction> = emptyList()
 )
 
 data class ThreadData(
@@ -128,7 +136,9 @@ data class ThreadData(
     val author: String?,
     val date: String?,
     val posts: List<Post>,
-    val nextPageUrl: String?
+    val nextPageUrl: String?,
+    val modActions: List<ModAction> = emptyList(),
+    val xfToken: String = ""
 )
 
 data class ResourceSummary(
@@ -298,7 +308,11 @@ data class AccountInfo(
     val username: String?,
     val avatar: String?,
     val userId: String? = null,
-    val profileUrl: String? = null
+    val profileUrl: String? = null,
+    val isModerator: Boolean = false,
+    val moderatorPanelUrl: String? = null,
+    val approvalQueueUrl: String? = null,
+    val approvalQueueCount: Int = 0
 )
 
 data class AlertItem(
@@ -476,4 +490,81 @@ data class AccountDetails(
     val website: String,
     val about: String,
     val customFields: List<AccountField>
+)
+
+/** 版主面板顶部指标卡片（审批队列、在线用户、在线总数等）。 */
+data class ModMetric(
+    val value: String,
+    val label: String,
+    val url: String? = null
+)
+
+data class ModNavItem(
+    val label: String,
+    val url: String,
+    val selected: Boolean = false
+)
+
+data class ModNavGroup(
+    val title: String,
+    val items: List<ModNavItem>
+)
+
+/** 版主面板与子页的通用表格行（近期封禁、近期警告、版主日志等）。 */
+data class ModTableRow(
+    val primary: String,
+    val primaryUrl: String? = null,
+    val avatar: String? = null,
+    val cells: List<Pair<String, String>> = emptyList(),
+    val actionLabel: String? = null,
+    val actionUrl: String? = null
+)
+
+data class ModSection(
+    val title: String,
+    val rows: List<ModTableRow>,
+    val emptyMessage: String? = null
+)
+
+data class ModeratorPanelData(
+    val title: String,
+    val metrics: List<ModMetric>,
+    val navGroups: List<ModNavGroup>,
+    val sections: List<ModSection>
+)
+
+data class ModeratorSubPageData(
+    val title: String,
+    val url: String,
+    val rows: List<ModTableRow> = emptyList(),
+    val simpleItems: List<SimpleItem> = emptyList(),
+    val emptyMessage: String? = null,
+    val nextPageUrl: String? = null,
+    val prevPageUrl: String? = null
+)
+
+/** 审批队列中的单条待审记录。 */
+data class ApprovalQueueItem(
+    val id: String,
+    val fieldName: String,
+    val title: String,
+    val url: String? = null,
+    val typeLabel: String? = null,
+    val author: String? = null,
+    val authorUrl: String? = null,
+    val date: String? = null,
+    val snippet: String? = null,
+    val actions: List<SelectOption> = emptyList(),
+    val defaultAction: String = "",
+    val reasonFieldName: String? = null
+)
+
+data class ApprovalQueueData(
+    val title: String,
+    val action: String,
+    val token: String,
+    val hidden: Map<String, String> = emptyMap(),
+    val items: List<ApprovalQueueItem> = emptyList(),
+    val emptyMessage: String? = null,
+    val filterUrl: String? = null
 )
