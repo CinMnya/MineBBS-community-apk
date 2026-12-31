@@ -1552,12 +1552,12 @@ object ForumParser {
         )
     }
 
-    // ------------------------------------------------------------------ 通用表单（注册 / 找回密码）
+    // ------------------------------------------------------------------ 通用表单（注册 / 找回密码 / 发布资源）
 
     private const val CAPTCHA_SELECTOR =
         ".captcha, [data-xf-init*=captcha], .g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*=captcha], iframe[src*=turnstile], .turnstile"
 
-    /** 解析 XenForo 通用表单页（注册、找回密码、短信重置等），供原生表单页使用。 */
+    /** 解析 XenForo 通用表单页（注册、找回密码、短信重置、发布资源等），供原生表单页使用。 */
     fun parseGenericForm(html: String, pageUrl: String): GenericForm {
         val doc = Jsoup.parse(html, BASE)
         val title = cleanText(
@@ -1571,10 +1571,15 @@ object ForumParser {
         fun score(form: Element): Int {
             val action = form.attr("action")
             if (action.contains("/login") || action.contains("search")) return -100
+            // 站点底部/弹层的 Cookie 首选项表单不是业务表单，选了它就会一直卡在保存 cookie 首选项
+            if (action.contains("/misc/cookies") || form.id() == "cookieConsentConfig") return -100
+            val init = form.attr("data-xf-init")
+            if (init.contains("cookie-consent") || init.contains("cookieConsent") || init.contains("cookie_consent")) return -100
             var s = 0
             if (action.contains("register")) s += 6
             if (action.contains("lost-password") || action.contains("password")) s += 6
             if (action.contains("/resources/add") || action.contains("payment-password")) s += 8
+            if (Regex("""/resources/categories/[^/]+/add""").containsMatchIn(action)) s += 8
             if (form.attr("method").equals("post", true)) s += 2
             if (form.selectFirst("input[type=password], input[name=password]") != null) s += 3
             if (form.selectFirst("input[type=email], input[name=email]") != null) s += 2
@@ -1586,7 +1591,9 @@ object ForumParser {
 
         val action = abs(form.attr("action").ifBlank { pageUrl }, BASE) ?: pageUrl
         val hasCaptcha = form.selectFirst(CAPTCHA_SELECTOR) != null
+        val hasFileUpload = form.selectFirst("input[type=file]") != null
         val controls = form.select("input[name], textarea[name], select[name]")
+        val radioGroups = form.select("input[type=radio][name]").groupBy { it.attr("name") }
         val fields = mutableListOf<FormField>()
         val hidden = linkedMapOf<String, String>()
         val seen = mutableSetOf<String>()
@@ -1601,6 +1608,25 @@ object ForumParser {
             return null
         }
 
+        fun radioOptionLabel(input: Element): String {
+            val parent = input.parent()
+            if (parent != null && parent.tagName() == "label") {
+                val own = parent.selectFirst(".iconic-label, .inputTypes-label")
+                if (own != null) {
+                    val text = cleanText(own.text())
+                    if (text.isNotEmpty()) return text
+                }
+                val text = cleanText(parent.clone().apply { select("input, i, svg").remove() }.text())
+                if (text.isNotEmpty()) return text
+            }
+            val id = input.id()
+            if (id.isNotBlank()) {
+                val byFor = form.selectFirst("label[for=$id]")?.text()?.let { cleanText(it) }
+                if (!byFor.isNullOrBlank()) return byFor
+            }
+            return ""
+        }
+
         for (el in controls) {
             val name = el.attr("name")
             if (name.isBlank()) continue
@@ -1613,16 +1639,17 @@ object ForumParser {
             if (rawType == "checkbox" && name == "_xfToken") continue
             if (!seen.add(name)) continue
             val row = nearestRow(el)
-            val labelText = cleanText(
+            val rowLabel = cleanText(
                 row?.selectFirst("label.formRow-label, dt, .formRow-label")?.text()
                     ?: el.attr("aria-label").ifBlank { el.attr("placeholder") }
             )
             val labelFor = el.id().takeIf { it.isNotBlank() }?.let { id ->
                 form.selectFirst("label[for=$id]")?.let { cleanText(it.text()) }
             }
-            val label = listOfNotNull(labelFor, labelText, el.attr("placeholder")).firstOrNull { it.isNotBlank() }
+            val label = listOfNotNull(labelFor, rowLabel, el.attr("placeholder")).firstOrNull { it.isNotBlank() }
                 ?: name.removePrefix("custom_fields[").removeSuffix("]")
-            val required = el.hasAttr("required") || el.attr("aria-required") == "true"
+            val required = el.hasAttr("required") || el.attr("aria-required") == "true" ||
+                (rawType == "radio" && radioGroups[name].orEmpty().any { it.hasAttr("required") })
             val placeholder = el.attr("placeholder").ifBlank {
                 row?.selectFirst(".formRow-explain")?.text()?.let { cleanText(it) }?.take(40).orEmpty()
             }
@@ -1650,6 +1677,26 @@ object ForumParser {
                             name = name,
                             type = "select",
                             label = label,
+                            value = selected,
+                            required = required,
+                            options = options
+                        )
+                    )
+                }
+                "radio" -> {
+                    val group = radioGroups[name].orEmpty()
+                    val options = group.mapNotNull { input ->
+                        val v = input.attr("value")
+                        if (v.isEmpty()) null else SelectOption(v, radioOptionLabel(input).ifBlank { v })
+                    }.distinctBy { it.value }
+                    if (options.isEmpty()) continue
+                    val selected = group.firstOrNull { it.hasAttr("checked") }?.attr("value")
+                        ?: options.first().value
+                    fields.add(
+                        FormField(
+                            name = name,
+                            type = "radio",
+                            label = rowLabel.ifBlank { "选项" },
                             value = selected,
                             required = required,
                             options = options
@@ -1695,9 +1742,10 @@ object ForumParser {
             }.orEmpty()
         ).ifEmpty { "提交" }
 
-        val message = cleanText(
-            doc.selectFirst(".blockMessage--error, .blockMessage--success, .formRow-error, .alert--error, .flashMessage--error, .blockMessage")?.text().orEmpty()
-        ).takeIf { it.isNotEmpty() }
+        val messageEl = doc.select(
+            ".blockMessage--error, .blockMessage--success, .formRow-error, .alert--error, .flashMessage--error, .blockMessage"
+        ).firstOrNull { it.closest(".notice") == null }
+        val message = cleanText(messageEl?.text().orEmpty()).takeIf { it.isNotEmpty() }
 
         return GenericForm(
             action = action,
@@ -1709,8 +1757,39 @@ object ForumParser {
             submitLabel = submitLabel,
             hasCaptcha = hasCaptcha,
             message = message,
-            pageUrl = pageUrl
+            pageUrl = pageUrl,
+            hasFileUpload = hasFileUpload
         )
+    }
+
+    /**
+     * 解析发布资源的分类选择页（/resources/add/，模板 xfrm_resource_add_chooser）。
+     * 每个可发布的子分类是一行 .block-row--clickable，标题链接指向 /resources/categories/<id>/add/。
+     */
+    fun parseResourceChooser(html: String): ResourceChooser {
+        val doc = Jsoup.parse(html, BASE)
+        val title = cleanText(
+            doc.selectFirst(".p-title-value")?.text()
+                ?: doc.title().substringBefore(" | ")
+        ).ifEmpty { "发布资源" }
+        val links = doc.select(".block--treeEntryChooser a[href]").let { list ->
+            if (list.isNotEmpty()) list else doc.select("a[href*='/resources/categories/'][href*='/add']")
+        }
+        val items = mutableListOf<ResourceChooserItem>()
+        val seen = mutableSetOf<String>()
+        for (a in links) {
+            val url = abs(a.attr("href"), BASE) ?: continue
+            if (!Regex("""/resources/categories/[^/]+/add/?$""").containsMatchIn(url)) continue
+            val t = cleanText(a.text())
+            if (t.isEmpty() || !seen.add(url)) continue
+            val row = a.closest(".block-row") ?: a.closest(".contentRow") ?: a.parent()
+            val desc = row?.selectFirst(".contentRow-minor")?.text()?.let { cleanText(it) }
+                ?.takeIf { it.isNotEmpty() }
+            val count = row?.selectFirst(".contentRow-suffix dd")?.text()?.let { cleanText(it) }
+                ?.takeIf { it.isNotEmpty() }
+            items.add(ResourceChooserItem(title = t, description = desc, count = count, url = url))
+        }
+        return ResourceChooser(title = title, items = items)
     }
 
     const val BASE = "https://www.minebbs.com"

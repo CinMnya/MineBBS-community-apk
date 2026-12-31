@@ -149,7 +149,7 @@ fun ConversationReplyScreen(
     val scope = rememberCoroutineScope()
     val (state, _) = rememberLoad(url) { DataRepo.conversation(url) }
     var input by remember { mutableStateOf(TextFieldValue("")) }
-    var markdown by remember { mutableStateOf(true) }
+    var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
     val text = input.text
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }

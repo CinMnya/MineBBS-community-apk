@@ -205,7 +205,21 @@ data class GenericForm(
     val submitLabel: String = "提交",
     val hasCaptcha: Boolean = false,
     val message: String? = null,
-    val pageUrl: String = ""
+    val pageUrl: String = "",
+    val hasFileUpload: Boolean = false
+)
+
+/** 发布资源前的分类选择页（/resources/add/）。 */
+data class ResourceChooserItem(
+    val title: String,
+    val description: String?,
+    val count: String?,
+    val url: String
+)
+
+data class ResourceChooser(
+    val title: String,
+    val items: List<ResourceChooserItem>
 )
 
 data class ResourceField(

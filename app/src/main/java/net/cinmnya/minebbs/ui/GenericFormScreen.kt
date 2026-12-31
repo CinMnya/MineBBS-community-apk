@@ -26,6 +26,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,7 +61,8 @@ fun GenericFormScreen(
     url: String,
     fallbackTitle: String,
     onBack: () -> Unit,
-    onOpenWeb: () -> Unit
+    onOpenWeb: () -> Unit,
+    onOpenNext: (String) -> Unit = {}
 ) {
     var refreshToken by remember { mutableStateOf(0) }
     val (state, reload) = rememberLoad(url, refreshToken) { DataRepo.genericForm(url) }
@@ -97,6 +99,9 @@ fun GenericFormScreen(
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { reload() }) { Text("重试") }
+                    if (s.needLogin) {
+                        OutlinedButton(onClick = { AuthGate.requestLogin() }) { Text("去登录") }
+                    }
                     OutlinedButton(onClick = onOpenWeb) { Text("在应用内网页打开") }
                 }
             }
@@ -104,7 +109,8 @@ fun GenericFormScreen(
                 form = s.value,
                 onOpenWeb = onOpenWeb,
                 onRetry = { reload() },
-                onBack = onBack
+                onBack = onBack,
+                onOpenNext = onOpenNext
             )
         }
     }
@@ -115,7 +121,8 @@ private fun GenericFormContent(
     form: GenericForm,
     onOpenWeb: () -> Unit,
     onRetry: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenNext: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val values = remember(form.action, form.pageUrl) {
@@ -127,6 +134,7 @@ private fun GenericFormContent(
     var error by remember { mutableStateOf<String?>(null) }
     var needWeb by remember { mutableStateOf(false) }
     var success by remember { mutableStateOf<String?>(null) }
+    var nextUrl by remember { mutableStateOf<String?>(null) }
     var showPassword by remember { mutableStateOf(false) }
 
     if (success != null) {
@@ -152,7 +160,15 @@ private fun GenericFormContent(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             Spacer(Modifier.height(18.dp))
-            Button(onClick = onBack) { Text("完成") }
+            val next = nextUrl
+            if (!next.isNullOrBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { onOpenNext(next) }) { Text("查看") }
+                    OutlinedButton(onClick = onBack) { Text("完成") }
+                }
+            } else {
+                Button(onClick = onBack) { Text("完成") }
+            }
         }
         return
     }
@@ -219,6 +235,15 @@ private fun GenericFormContent(
             )
             Spacer(Modifier.height(8.dp))
         }
+        if (form.hasFileUpload) {
+            Text(
+                text = "这个页面有文件或图片上传项，原生表单不能选择文件；需要上传的话请点右上角「用网页」。",
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
         form.fields.forEach { f ->
             when (f.type) {
                 "checkbox" -> {
@@ -249,6 +274,14 @@ private fun GenericFormContent(
                     }
                 }
                 "select" -> SelectField(
+                    field = f,
+                    value = values[f.name].orEmpty(),
+                    onSelect = {
+                        values[f.name] = it
+                        error = null
+                    }
+                )
+                "radio" -> ChoiceField(
                     field = f,
                     value = values[f.name].orEmpty(),
                     onSelect = {
@@ -332,6 +365,7 @@ private fun GenericFormContent(
                         val r = DataRepo.submitGenericForm(form, values.toMap())
                         if (r.ok) {
                             success = r.message ?: "提交成功"
+                            nextUrl = r.nextUrl
                         } else {
                             error = r.message ?: "提交失败"
                             needWeb = r.needWeb
@@ -408,6 +442,38 @@ private fun SelectField(field: FormField, value: String, onSelect: (String) -> U
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceField(field: FormField, value: String, onSelect: (String) -> Unit) {
+    Column(Modifier.padding(bottom = 6.dp)) {
+        Text(
+            text = field.label + if (field.required) " *" else "",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 2.dp)
+        )
+        field.options.forEach { opt ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelect(opt.value) }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = value == opt.value,
+                    onClick = { onSelect(opt.value) }
+                )
+                Text(
+                    text = opt.label,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }

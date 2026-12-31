@@ -620,7 +620,7 @@ object MineBbs {
                 if (values[f.name] == "1") {
                     fields.add(f.name to f.value.ifBlank { "1" })
                 }
-            } else if (f.name == "message_html") {
+            } else if (f.name == "message_html" || f.name.endsWith("_html")) {
                 val text = values[f.name] ?: f.value
                 fields.add(f.name to if (text.isBlank()) "" else ForumParser.plainToHtml(text))
             } else {
@@ -645,6 +645,13 @@ object MineBbs {
             return FormResult(false, sameForm.message ?: "提交没有成功，请检查填写内容", null, needWeb = true)
         }
         if (res.code >= 400) return FormResult(false, "提交失败（HTTP ${res.code}）", null, needWeb = true)
+        val finalPath = res.finalUrl.removePrefix(BASE).substringBefore("?")
+        if (finalPath.contains("pending_approval")) {
+            return FormResult(true, "已提交，等待审核通过后显示", res.finalUrl.takeIf { it != form.pageUrl })
+        }
+        if (Regex("""^/resources/[^/]+/?$""").matches(finalPath)) {
+            return FormResult(true, "发布成功", res.finalUrl)
+        }
         return FormResult(true, successText ?: "提交成功", res.finalUrl.takeIf { it != form.pageUrl })
     }
 
@@ -815,6 +822,10 @@ object DataRepo {
 
     suspend fun genericForm(url: String): GenericForm = withContext(Dispatchers.IO) {
         ForumParser.parseGenericForm(MineBbs.get(url), url)
+    }
+
+    suspend fun resourceChooser(url: String): ResourceChooser = withContext(Dispatchers.IO) {
+        ForumParser.parseResourceChooser(MineBbs.get(url))
     }
 
     suspend fun submitGenericForm(form: GenericForm, values: Map<String, String>): FormResult =

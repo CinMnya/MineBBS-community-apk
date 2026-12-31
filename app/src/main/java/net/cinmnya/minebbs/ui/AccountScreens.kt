@@ -22,10 +22,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -218,7 +220,8 @@ fun MeTabScreen(
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit,
     onLoggedOut: () -> Unit,
-    onAccounts: () -> Unit = {}
+    onAccounts: () -> Unit = {},
+    onSettings: () -> Unit = {}
 ) {
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
@@ -260,7 +263,12 @@ fun MeTabScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        TopBar(title = "我的", actions = { if (loggedIn) RefreshAction { reload++ } })
+        TopBar(title = "我的", actions = {
+            if (loggedIn) RefreshAction { reload++ }
+            IconButton(onClick = onSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "设置")
+            }
+        })
         if (!loggedIn) {
             LoginRequired(
                 title = "尚未登录",
@@ -365,6 +373,8 @@ fun MeTabScreen(
                         EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
                         RowDivider()
                         EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
+                        RowDivider()
+                        EntryRow("设置", "外观、图片、缓存与检查更新") { onSettings() }
                         RowDivider()
                         EntryRow("退出登录") { confirmLogout = true }
                         Spacer(Modifier.height(20.dp))

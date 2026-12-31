@@ -61,7 +61,7 @@ fun NewConversationScreen(
     var recipients by remember(initialTo) { mutableStateOf(initialTo) }
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf(TextFieldValue("")) }
-    var markdown by remember { mutableStateOf(true) }
+    var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var needWeb by remember { mutableStateOf(false) }

@@ -43,10 +43,18 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFF7A6B)
 )
 
+/** 当前是否使用深色主题：设置里选浅色/深色时以设置为准，跟随系统时看系统。 */
+@Composable
+fun useDarkTheme(): Boolean = when (AppSettings.themeMode) {
+    1 -> false
+    2 -> true
+    else -> isSystemInDarkTheme()
+}
+
 @Composable
 fun MineBbsTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        colorScheme = if (useDarkTheme()) DarkColors else LightColors,
         content = content
     )
 }

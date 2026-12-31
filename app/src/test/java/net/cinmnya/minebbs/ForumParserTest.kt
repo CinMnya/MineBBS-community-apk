@@ -869,4 +869,126 @@ class ForumParserTest {
         assertNull(ForumParser.parseTwoStep(html, "https://www.minebbs.com/login/"))
     }
 
+    @Test
+    fun parseGenericFormSkipsCookieConsentForm() {
+        val html = """
+            <html data-template="register"><body>
+              <h1 class="p-title-value">注册</h1>
+              <div class="p-description">创建一个账号</div>
+              <form action="/register/register" method="post">
+                <input type="hidden" name="_xfToken" value="1234567890,testtoken">
+                <dl class="formRow"><dt><label class="formRow-label" for="email">邮箱</label></dt>
+                  <dd><input type="email" name="email" id="email" required></dd></dl>
+                <dl class="formRow"><dt><label class="formRow-label" for="password">密码</label></dt>
+                  <dd><input type="password" name="password" id="password"></dd></dl>
+                <button type="submit">注册</button>
+              </form>
+              <div class="notice notice--cookieAdvanced">
+                <form action="/misc/cookies?update=1" method="post" id="cookieConsentConfig" data-xf-init="cookie-consent-form ajax-submit">
+                  <input type="hidden" name="_xfToken" value="t">
+                  <input type="checkbox" name="consent[optional]" value="1">
+                  <label>可选 cookie</label>
+                  <button type="submit">保存 cookie 首选项</button>
+                </form>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val f = ForumParser.parseGenericForm(html, "https://www.minebbs.com/register/")
+        assertEquals("https://www.minebbs.com/register/register", f.action)
+        assertEquals(listOf("email", "password"), f.fields.map { it.name })
+        assertEquals("注册", f.submitLabel)
+        assertFalse(f.fields.any { it.name.startsWith("consent") })
+    }
+
+    @Test(expected = ForumParser.ParseError::class)
+    fun parseGenericFormRejectsCookieOnlyPage() {
+        val html = """
+            <html><body>
+              <form action="/misc/cookies?update=1" method="post" data-xf-init="cookie-consent-form">
+                <input type="checkbox" name="consent[optional]" value="1">
+                <button type="submit">保存 cookie 首选项</button>
+              </form>
+            </body></html>
+        """.trimIndent()
+        ForumParser.parseGenericForm(html, "https://www.minebbs.com/resources/add/")
+    }
+
+    @Test
+    fun parseResourceChooser() {
+        val html = """
+            <html data-template="xfrm_resource_add"><body>
+              <h1 class="p-title-value">发表资源在下列分类…</h1>
+              <div class="block block--treeEntryChooser">
+                <div class="block-container">
+                  <div class="block-row block-row--clickable block-row--separated fauxBlockLink">
+                    <div class="contentRow contentRow--alignMiddle">
+                      <div class="contentRow-main">
+                        <h2 class="contentRow-title"><a href="/resources/categories/14/add/" class="fauxBlockLink-blockLink">服务端插件</a></h2>
+                        <div class="contentRow-minor contentRow-minor--singleLine">服务端插件资源</div>
+                      </div>
+                      <div class="contentRow-suffix"><dl class="pairs"><dt>资源</dt><dd>12</dd></dl></div>
+                    </div>
+                  </div>
+                  <div class="block-row block-row--separated">
+                    <div class="contentRow is-disabled"><h2 class="contentRow-title">暂不可发布</h2></div>
+                  </div>
+                </div>
+              </div>
+              <form action="/misc/cookies?update=1" method="post" data-xf-init="cookie-consent-form">
+                <input type="checkbox" name="consent[optional]" value="1">
+              </form>
+            </body></html>
+        """.trimIndent()
+        val c = ForumParser.parseResourceChooser(html)
+        assertEquals("发表资源在下列分类…", c.title)
+        assertEquals(1, c.items.size)
+        val item = c.items[0]
+        assertEquals("服务端插件", item.title)
+        assertEquals("服务端插件资源", item.description)
+        assertEquals("12", item.count)
+        assertEquals("https://www.minebbs.com/resources/categories/14/add/", item.url)
+    }
+
+    @Test
+    fun parseGenericFormRadioAndFileUpload() {
+        val html = """
+            <html data-template="xfrm_category_add_resource"><body>
+              <h1 class="p-title-value">发布资源</h1>
+              <form action="/resources/categories/14/add/" method="post" enctype="multipart/form-data">
+                <input type="hidden" name="_xfToken" value="1234567890,testtoken">
+                <input type="text" name="title" placeholder="标题">
+                <dl class="formRow">
+                  <dt><label class="formRow-label">类型</label></dt>
+                  <dd>
+                    <ul class="inputChoices" role="radiogroup">
+                      <li class="inputChoices-choice"><label class="iconic iconic--radio"><input type="radio" name="resource_type" value="download_local" checked="checked" /><i></i><span class="iconic-label">上传文件</span></label></li>
+                      <li class="inputChoices-choice"><label class="iconic iconic--radio"><input type="radio" name="resource_type" value="download_external" /><i></i><span class="iconic-label">外部下载链接</span></label></li>
+                      <li class="inputChoices-choice"><label class="iconic iconic--radio"><input type="radio" name="resource_type" value="fileless" /><i></i><span class="iconic-label">无文件</span></label></li>
+                    </ul>
+                  </dd>
+                </dl>
+                <dl class="formRow">
+                  <dt><label class="formRow-label" for="description_html">资源简介</label></dt>
+                  <dd><textarea name="description_html" id="description_html"></textarea></dd>
+                </dl>
+                <input type="file" name="resource_icon" />
+                <button type="submit">保存</button>
+              </form>
+            </body></html>
+        """.trimIndent()
+        val f = ForumParser.parseGenericForm(html, "https://www.minebbs.com/resources/categories/14/add/")
+        assertEquals("https://www.minebbs.com/resources/categories/14/add/", f.action)
+        assertTrue(f.hasFileUpload)
+        val radio = f.fields.first { it.name == "resource_type" }
+        assertEquals("radio", radio.type)
+        assertEquals("类型", radio.label)
+        assertEquals(listOf("download_local", "download_external", "fileless"), radio.options.map { it.value })
+        assertEquals(listOf("上传文件", "外部下载链接", "无文件"), radio.options.map { it.label })
+        assertEquals("download_local", radio.value)
+        assertEquals(1, f.fields.count { it.name == "resource_type" })
+        val desc = f.fields.first { it.name == "description_html" }
+        assertEquals("textarea", desc.type)
+        assertEquals("资源简介", desc.label)
+    }
+
 }

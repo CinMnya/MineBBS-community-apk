@@ -55,6 +55,8 @@ sealed interface Route {
     data class GenericForm(val url: String, val title: String) : Route
     data class ResourceCategory(val url: String, val title: String) : Route
     data object Accounts : Route
+    data object ResourceChooser : Route
+    data object Settings : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -96,7 +98,13 @@ fun AppRoot() {
             stack.add(Route.GenericForm(clean, "设置支付密码"))
             return
         }
-        if (Regex("""^/resources/add(?:[/?#]|$)""").containsMatchIn(rest)) {
+        if (Regex("""^/resources/add/?(\?.*)?$""").matches(rest) ||
+            Regex("""^/resources/categories/add(?:[/?#]|$)""").containsMatchIn(rest)
+        ) {
+            stack.add(Route.ResourceChooser)
+            return
+        }
+        if (Regex("""^/resources/categories/[^/?#]+/add(?:[/?#]|$)""").containsMatchIn(rest)) {
             stack.add(Route.GenericForm(clean, "发布资源"))
             return
         }
@@ -265,8 +273,19 @@ fun AppRoot() {
                     url = route.url,
                     fallbackTitle = route.title,
                     onBack = pop,
-                    onOpenWeb = { stack.add(Route.Web(route.url, route.title)) }
+                    onOpenWeb = { stack.add(Route.Web(route.url, route.title)) },
+                    onOpenNext = { next ->
+                        pop()
+                        openUrl(next)
+                    }
                 )
+                is Route.ResourceChooser -> ResourceChooserScreen(
+                    url = "${MineBbs.BASE}/resources/add/",
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
+                )
+                is Route.Settings -> SettingsScreen(onBack = pop)
                 is Route.ResourceCategory -> ResourceCategoryScreen(
                     url = route.url,
                     fallbackTitle = route.title,
@@ -439,7 +458,8 @@ fun AppRoot() {
                             onOpenUrl = ::openUrl,
                             onLogin = { stack.add(Route.Login()) },
                             onLoggedOut = { refreshAll() },
-                            onAccounts = { stack.add(Route.Accounts) }
+                            onAccounts = { stack.add(Route.Accounts) },
+                            onSettings = { stack.add(Route.Settings) }
                         )
                     }
                 }

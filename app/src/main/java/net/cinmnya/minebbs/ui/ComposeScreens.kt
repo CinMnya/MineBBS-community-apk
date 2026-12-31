@@ -69,7 +69,7 @@ fun ReplyScreen(
 ) {
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf(TextFieldValue("")) }
-    var markdown by remember { mutableStateOf(true) }
+    var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
     val text = input.text
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -195,7 +195,7 @@ fun NewThreadScreen(
     val (state, reload) = rememberLoad(forumUrl) { DataRepo.threadForm(forumUrl) }
     var title by remember { mutableStateOf("") }
     var bodyInput by remember { mutableStateOf(TextFieldValue("")) }
-    var markdown by remember { mutableStateOf(true) }
+    var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
     val body = bodyInput.text
     var prefixId by remember { mutableStateOf<String?>(null) }
     var license by remember { mutableStateOf<String?>(null) }
