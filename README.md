@@ -34,7 +34,7 @@ MineBBS 的第三方安卓客户端，非官方项目，用 Kotlin 和 Jetpack C
 
 Markdown 渲染用的是 commonmark 加表格、删除线、自动链接扩展，原始 HTML 会转义。
 
-测试有 77 项，样本是脱敏后放在 `app/src/test/resources/samples/` 的。
+测试有 79 项，样本是脱敏后放在 `app/src/test/resources/samples/` 的。
 
 ## 构建
 

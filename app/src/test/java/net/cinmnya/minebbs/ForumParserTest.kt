@@ -1185,4 +1185,39 @@ class ForumParserTest {
         assertEquals(2, radio.options.size)
         assertEquals("永久删除", radio.options[1].label)
     }
+
+    @Test
+    fun parseGenericFormAllowsModeratorUserSearch() {
+        val html = """
+            <html data-template="moderator_user_search"><body>
+            <h1 class="p-title-value">搜索用户</h1>
+            <form action="/search/search" method="post">
+              <input type="text" name="keywords">
+            </form>
+            <form action="/moderatorpanel/user/search" method="post">
+              <input type="hidden" name="_xfToken" value="mod-tok">
+              <input type="text" name="username">
+              <button type="submit">搜索</button>
+            </form>
+            </body></html>
+        """.trimIndent()
+        val f = ForumParser.parseGenericForm(html, "https://www.minebbs.com/moderatorpanel/user/search")
+        assertEquals("https://www.minebbs.com/moderatorpanel/user/search", f.action)
+        assertTrue(f.fields.any { it.name == "username" })
+    }
+
+    @Test
+    fun parseGenericFormStillRejectsSiteSearchForm() {
+        val html = """
+            <html data-template="search"><body>
+            <form action="/search/search" method="post">
+              <input type="text" name="keywords">
+            </form>
+            </body></html>
+        """.trimIndent()
+        val message = runCatching {
+            ForumParser.parseGenericForm(html, "https://www.minebbs.com/search/")
+        }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(message.contains("没有可以填写的表单"))
+    }
 }

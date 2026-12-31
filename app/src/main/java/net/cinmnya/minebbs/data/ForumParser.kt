@@ -1711,7 +1711,7 @@ object ForumParser {
 
         fun score(form: Element): Int {
             val action = form.attr("action")
-            if (action.contains("/login") || action.contains("search")) return -100
+            if (action.contains("/login") || action.contains("/search/search")) return -100
             // 站点底部/弹层的 Cookie 首选项表单不是业务表单，选了它就会一直卡在保存 cookie 首选项
             if (action.contains("/misc/cookies") || form.id() == "cookieConsentConfig") return -100
             val init = form.attr("data-xf-init")
