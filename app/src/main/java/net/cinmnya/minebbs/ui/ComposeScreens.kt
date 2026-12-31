@@ -56,9 +56,10 @@ import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.HttpError
 import net.cinmnya.minebbs.data.MineBbs
 import net.cinmnya.minebbs.data.PostThreadForm
+import net.cinmnya.minebbs.data.ReplyForm
 import net.cinmnya.minebbs.data.SelectOption
 
-/** 原生回帖页：支持 Markdown（MineBBS 的 [MD] 模式）与普通文本；复杂富文本可点右上角进入应用内网页。 */
+/** 原生回帖页：支持 Markdown（MineBBS 的 [MD] 模式）、普通文本和附件；富文本仍可点右上角进入应用内网页。 */
 @Composable
 fun ReplyScreen(
     threadUrl: String,
@@ -68,6 +69,9 @@ fun ReplyScreen(
     onOpenWeb: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val pageUrl = if (threadId.isNotBlank()) "${MineBbs.BASE}/threads/$threadId/reply" else threadUrl
+    val (state, reload) = rememberLoad(threadId, threadUrl) { DataRepo.replyForm(threadId, threadUrl) }
+    val loadedForm = (state as? LoadState.Ok)?.value
     var input by remember { mutableStateOf(TextFieldValue("")) }
     var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
     val text = input.text
@@ -75,19 +79,29 @@ fun ReplyScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var needWeb by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+    val attachments = rememberAttachmentState()
+    val attachActions = rememberAttachmentPicker(attachments, loadedForm?.upload, pageUrl)
 
-    LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
+    LaunchedEffect(loadedForm != null) {
+        if (loadedForm != null) runCatching { focus.requestFocus() }
     }
 
-    fun send() {
+    fun send(form: ReplyForm) {
         if (submitting || text.isBlank()) return
+        if (attachments.uploading) {
+            error = "还有附件正在上传，请稍候"
+            return
+        }
+        if (attachments.hasFailed) {
+            error = "有附件上传失败，请重试或移除后再回复"
+            return
+        }
         submitting = true
         error = null
         needWeb = false
         scope.launch {
             try {
-                val r = DataRepo.replyThread(threadId, text, markdown)
+                val r = DataRepo.replyThread(threadId, text, markdown, form)
                 if (r.ok) {
                     onDone()
                 } else {
@@ -121,61 +135,115 @@ fun ReplyScreen(
                 TextButton(onClick = onOpenWeb) { Text("用网页") }
             }
         )
-        Text(
-            text = "支持 Markdown（MineBBS 的 [MD] 模式），也可关闭开关按普通文本发送。需要图片、表情等富文本时点右上角「用网页」。",
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-        )
-        MarkdownSwitch(checked = markdown, onCheckedChange = { markdown = it })
-        MarkdownEditorField(
-            value = input,
-            onValueChange = { input = it },
-            markdownEnabled = markdown,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            placeholder = if (markdown) "写下你的回复，支持 Markdown…" else "写下你的回复…",
-            maxLength = 20000,
-            focusRequester = focus
-        )
-        if (error != null) {
-            Column(
+        when (val s = state) {
+            is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            is LoadState.Error -> Column(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .fillMaxSize()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = error.orEmpty(),
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = MaterialTheme.colorScheme.error
+                    text = s.message,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
-                if (needWeb) {
-                    TextButton(
-                        onClick = onOpenWeb,
-                        contentPadding = PaddingValues(0.dp)
-                    ) { Text("用网页回复") }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = reload) { Text("重试") }
+                    OutlinedButton(onClick = onOpenWeb) { Text("用应用内网页回复") }
+                }
+                if (s.needLogin) {
+                    TextButton(onClick = { AuthGate.requestLogin() }) { Text("去登录") }
                 }
             }
-        }
-        Button(
-            onClick = { send() },
-            enabled = text.isNotBlank() && !submitting,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            if (submitting) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
+            is LoadState.Ok -> {
+                val form = s.value
+                Text(
+                    text = "支持 Markdown（MineBBS 的 [MD] 模式）和附件，也可以关闭 Markdown 按普通文本发送。需要表情、表格等富文本时点右上角「用网页」。",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                 )
-            } else {
-                Text("发表回复")
+                MarkdownSwitch(checked = markdown, onCheckedChange = { markdown = it })
+                MarkdownEditorField(
+                    value = input,
+                    onValueChange = { input = it },
+                    markdownEnabled = markdown,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    placeholder = if (markdown) "写下你的回复，支持 Markdown…" else "写下你的回复…",
+                    maxLength = 20000,
+                    focusRequester = focus
+                )
+                if (form.upload != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AttachmentPickButton(onClick = attachActions.pick)
+                        if (markdown) {
+                            Text(
+                                text = "按 [MD] 发送",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                AttachmentList(
+                    state = attachments,
+                    onRemove = { attachments.remove(it.key) },
+                    onRetry = { attachActions.retry(it) }
+                )
+                if (error != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = error.orEmpty(),
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        if (needWeb) {
+                            TextButton(
+                                onClick = onOpenWeb,
+                                contentPadding = PaddingValues(0.dp)
+                            ) { Text("用网页回复") }
+                        }
+                    }
+                }
+                Button(
+                    onClick = { send(form) },
+                    enabled = text.isNotBlank() && !submitting && !attachments.uploading && !attachments.hasFailed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text("发表回复")
+                    }
+                }
             }
         }
     }
@@ -193,6 +261,10 @@ fun NewThreadScreen(
 ) {
     val scope = rememberCoroutineScope()
     val (state, reload) = rememberLoad(forumUrl) { DataRepo.threadForm(forumUrl) }
+    val loadedForm = (state as? LoadState.Ok)?.value
+    val formPageUrl = forumUrl.trimEnd('/') + "/post-thread"
+    val attachments = rememberAttachmentState()
+    val attachActions = rememberAttachmentPicker(attachments, loadedForm?.upload, formPageUrl)
     var title by remember { mutableStateOf("") }
     var bodyInput by remember { mutableStateOf(TextFieldValue("")) }
     var markdown by remember { mutableStateOf(AppSettings.markdownDefault) }
@@ -218,6 +290,16 @@ fun NewThreadScreen(
         if (submitting) return
         if (title.isBlank() || body.isBlank()) {
             error = "标题和正文都不能为空"
+            needWeb = false
+            return
+        }
+        if (attachments.uploading) {
+            error = "还有附件正在上传，请稍候"
+            needWeb = false
+            return
+        }
+        if (attachments.hasFailed) {
+            error = "有附件上传失败，请重试或移除后再发帖"
             needWeb = false
             return
         }
@@ -275,7 +357,8 @@ fun NewThreadScreen(
                     redPacketMessage = redPacketMessage.trim(),
                     currencyId = currencyId,
                     rewardAmount = if (type == "question") rwAmount else 0,
-                    rewardCurrencyId = rewardCurrencyId
+                    rewardCurrencyId = rewardCurrencyId,
+                    form = form
                 )
                 if (r.ok && !r.nextUrl.isNullOrBlank()) {
                     onDone(r.nextUrl)
@@ -552,6 +635,30 @@ fun NewThreadScreen(
                         },
                         maxLength = 40000
                     )
+                    if (form.upload != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AttachmentPickButton(onClick = attachActions.pick)
+                            if (markdown) {
+                                Text(
+                                    text = "按 [MD] 发送",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    AttachmentList(
+                        state = attachments,
+                        onRemove = { attachments.remove(it.key) },
+                        onRetry = { attachActions.retry(it) },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                     if (error != null) {
                         Text(
                             text = error.orEmpty(),
@@ -584,7 +691,8 @@ fun NewThreadScreen(
                     Spacer(Modifier.height(6.dp))
                     Button(
                         onClick = { submit(form) },
-                        enabled = !submitting && title.isNotBlank() && body.isNotBlank(),
+                        enabled = !submitting && title.isNotBlank() && body.isNotBlank() &&
+                            !attachments.uploading && !attachments.hasFailed,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (submitting) {

@@ -221,7 +221,8 @@ fun MeTabScreen(
     onLogin: () -> Unit,
     onLoggedOut: () -> Unit,
     onAccounts: () -> Unit = {},
-    onSettings: () -> Unit = {}
+    onSettings: () -> Unit = {},
+    onAbout: () -> Unit = {}
 ) {
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
@@ -280,6 +281,9 @@ fun MeTabScreen(
                         TextButton(onClick = onAccounts) {
                             Text("切换已保存的账号（$savedCount）", fontSize = 13.sp)
                         }
+                    }
+                    TextButton(onClick = onAbout) {
+                        Text("关于", fontSize = 13.sp)
                     }
                 }
             )
@@ -395,7 +399,7 @@ fun MeTabScreen(
                         RowDivider()
                         EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
                         RowDivider()
-                        EntryRow("设置", "外观、图片、缓存与检查更新") { onSettings() }
+                        EntryRow("关于", "版本、检查更新、致谢与开源信息") { onAbout() }
                         RowDivider()
                         EntryRow("退出登录") { confirmLogout = true }
                         Spacer(Modifier.height(20.dp))

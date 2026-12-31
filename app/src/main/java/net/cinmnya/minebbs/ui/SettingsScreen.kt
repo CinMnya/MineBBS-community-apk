@@ -1,7 +1,5 @@
 package net.cinmnya.minebbs.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -22,7 +20,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,13 +38,9 @@ import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import net.cinmnya.minebbs.data.UpdateChecker
-import net.cinmnya.minebbs.data.UpdateResult
 import java.io.File
 
-private const val REPO_URL = "https://github.com/CinMnya/MineBBS-community-apk"
-
-/** 设置页：外观、浏览与发帖、缓存、关于和检查更新。 */
+/** 设置页：外观、浏览与发帖、缓存。关于和检查更新在「我的 - 关于」里。 */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -55,30 +48,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     var cacheSize by remember { mutableStateOf<Long?>(null) }
     var cacheTip by remember { mutableStateOf<String?>(null) }
     var clearing by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateResult?>(null) }
-    var tip by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         cacheSize = withContext(Dispatchers.IO) { dirSize(context.cacheDir) }
-    }
-
-    fun openExternal(url: String) {
-        val ok = runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.isSuccess
-        if (!ok) tip = "没有找到可用的浏览器，可以手动打开：$url"
-    }
-
-    update?.let { r ->
-        UpdateDialog(
-            result = r,
-            onDismiss = { update = null },
-            onOpenUrl = { url ->
-                update = null
-                openExternal(url)
-            }
-        )
     }
 
     Column(
@@ -197,86 +169,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            SectionLabel("关于")
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !checking) {
-                                if (checking) return@clickable
-                                checking = true
-                                scope.launch {
-                                    val r = UpdateChecker.check(AppSettings.appVersion)
-                                    checking = false
-                                    update = r
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "检查更新",
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "当前版本 v${AppSettings.appVersion}，自动选择可用线路",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                        if (checking) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text(
-                                text = "检查",
-                                fontSize = 13.5.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    RowDivider()
-                    SettingsLinkRow(
-                        title = "开源仓库",
-                        subtitle = "github.com/CinMnya/MineBBS-community-apk",
-                        onClick = { openExternal(REPO_URL) }
-                    )
-                    RowDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "开源协议",
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "MIT License",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (!tip.isNullOrBlank()) {
-                Text(
-                    text = tip.orEmpty(),
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
-                )
-            }
         }
     }
 }
@@ -324,36 +216,6 @@ private fun SwitchRow(
             checked = checked,
             onCheckedChange = onChange,
             modifier = Modifier.scale(0.82f)
-        )
-    }
-}
-
-@Composable
-private fun SettingsLinkRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
-        Text(
-            text = "›",
-            fontSize = 22.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

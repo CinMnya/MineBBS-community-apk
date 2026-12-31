@@ -1,5 +1,7 @@
 package net.cinmnya.minebbs.data
 
+import android.content.Context
+import android.net.Uri
 import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -415,25 +417,41 @@ object MineBbs {
         )
     }
 
-    /** 在帖子下回复。markdown=true 时按 MineBBS 的 [MD] 语法发送。 */
-    fun replyThread(threadId: String, text: String, markdown: Boolean = true): FormResult {
+    /** 读取帖子回复页的表单（含附件上传入口）。 */
+    fun replyForm(threadId: String, fallbackUrl: String = ""): ReplyForm {
+        val pageUrl = if (threadId.isNotBlank()) "$BASE/threads/$threadId/reply" else fallbackUrl
+        if (pageUrl.isBlank()) throw IOException("无法识别帖子编号")
+        return ForumParser.parseReplyForm(get(pageUrl))
+    }
+
+    /** 在帖子下回复。markdown=true 时按 MineBBS 的 [MD] 语法发送；form 为已加载的回复表单，带附件时复用同一个 hash。 */
+    fun replyThread(
+        threadId: String,
+        text: String,
+        markdown: Boolean = true,
+        form: ReplyForm? = null
+    ): FormResult {
         if (threadId.isBlank()) return FormResult(false, "无法识别帖子编号", null, needWeb = true)
         if (text.isBlank()) return FormResult(false, "回复内容不能为空", null)
         val pageUrl = "$BASE/threads/$threadId/reply"
-        val page = fetchRaw(pageUrl)
-        if (page.code == 468) throw ChallengeRequired(pageUrl)
-        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) return FormResult(false, "请先登录后再回复", null)
-        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
-            return FormResult(false, "无法打开回复页面（HTTP ${page.code}）", null, needWeb = true)
+        val f = form ?: run {
+            val page = fetchRaw(pageUrl)
+            if (page.code == 468) throw ChallengeRequired(pageUrl)
+            if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) {
+                return FormResult(false, "请先登录后再回复", null)
+            }
+            if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
+                return FormResult(false, "无法打开回复页面（HTTP ${page.code}）", null, needWeb = true)
+            }
+            runCatching { ForumParser.parseReplyForm(page.body) }.getOrNull()
+                ?: return FormResult(false, "回复页面结构无法识别，请改用网页回复", null, needWeb = true)
         }
-        val form = runCatching { ForumParser.parseReplyForm(page.body) }.getOrNull()
-            ?: return FormResult(false, "回复页面结构无法识别，请改用网页回复", null, needWeb = true)
         val fields = mutableListOf(
-            "_xfToken" to form.token,
+            "_xfToken" to f.token,
             "message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text)
         )
-        form.hidden.forEach { (k, v) -> fields.add(k to v) }
-        val res = submitForm(form.action, fields, pageUrl)
+        f.hidden.forEach { (k, v) -> fields.add(k to v) }
+        val res = submitForm(f.action, fields, pageUrl)
         if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
         return interpretSubmit(res, "回复")
     }
@@ -456,25 +474,30 @@ object MineBbs {
         redPacketMessage: String = "",
         currencyId: String? = null,
         rewardAmount: Int = 0,
-        rewardCurrencyId: String? = null
+        rewardCurrencyId: String? = null,
+        form: PostThreadForm? = null
     ): FormResult {
         val t = title.trim()
         if (t.isEmpty()) return FormResult(false, "标题不能为空", null)
         if (text.isBlank()) return FormResult(false, "正文不能为空", null)
         val pageUrl = forumUrl.trimEnd('/') + "/post-thread"
-        val page = fetchRaw(pageUrl)
-        if (page.code == 468) throw ChallengeRequired(pageUrl)
-        if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) return FormResult(false, "请先登录后再发帖", null)
-        if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
-            return FormResult(false, "无法打开发帖页面（HTTP ${page.code}）", null, needWeb = true)
+        val f = form ?: run {
+            val page = fetchRaw(pageUrl)
+            if (page.code == 468) throw ChallengeRequired(pageUrl)
+            if (page.url.contains("/login") || page.body.contains("data-template=\"login\"")) {
+                return FormResult(false, "请先登录后再发帖", null)
+            }
+            if (page.code >= 400 || !ForumParser.isForumPage(page.body)) {
+                return FormResult(false, "无法打开发帖页面（HTTP ${page.code}）", null, needWeb = true)
+            }
+            runCatching { ForumParser.parsePostThreadForm(page.body) }.getOrNull()
+                ?: return FormResult(false, "发帖页面结构无法识别，请改用网页发帖", null, needWeb = true)
         }
-        val form = runCatching { ForumParser.parsePostThreadForm(page.body) }.getOrNull()
-            ?: return FormResult(false, "发帖页面结构无法识别，请改用网页发帖", null, needWeb = true)
         val fields = mutableListOf(
-            "_xfToken" to form.token,
+            "_xfToken" to f.token,
             "title" to t,
             "message_html" to ForumParser.plainToHtml(if (markdown) Markdown.wrapForPost(text) else text),
-            "discussion_type" to discussionType.ifBlank { form.defaultType }
+            "discussion_type" to discussionType.ifBlank { f.defaultType }
         )
         if (!prefixId.isNullOrBlank()) fields.add("prefix_id[]" to prefixId)
         if (!license.isNullOrBlank()) fields.add("custom_fields[cc_license]" to license)
@@ -489,18 +512,18 @@ object MineBbs {
             fields.add("poll[change_vote]" to "1")
             fields.add("poll[view_results_unvoted]" to "1")
         }
-        if (form.hasRedPacket) {
-            fields.add("currency_id" to (currencyId?.takeIf { it.isNotBlank() } ?: form.currencies.firstOrNull()?.value ?: "1"))
+        if (f.hasRedPacket) {
+            fields.add("currency_id" to (currencyId?.takeIf { it.isNotBlank() } ?: f.currencies.firstOrNull()?.value ?: "1"))
             fields.add("total_point" to redPacketAmount.coerceAtLeast(0).toString())
             fields.add("total_people" to redPacketCount.coerceAtLeast(0).toString())
             fields.add("bonus_message" to redPacketMessage.trim().take(10))
         }
-        if (form.hasReward) {
+        if (f.hasReward) {
             fields.add(
                 "reward_currency_id" to (
                     rewardCurrencyId?.takeIf { it.isNotBlank() }
-                        ?: form.rewardCurrencies.firstOrNull()?.value
-                        ?: form.currencies.firstOrNull()?.value
+                        ?: f.rewardCurrencies.firstOrNull()?.value
+                        ?: f.currencies.firstOrNull()?.value
                         ?: "1"
                     )
             )
@@ -510,8 +533,8 @@ object MineBbs {
             fields.add("watch_thread" to "1")
             fields.add("_xfSet[watch_thread]" to "1")
         }
-        form.hidden.forEach { (k, v) -> fields.add(k to v) }
-        val res = submitForm(form.action, fields, pageUrl)
+        f.hidden.forEach { (k, v) -> fields.add(k to v) }
+        val res = submitForm(f.action, fields, pageUrl)
         if (res.finalUrl.contains("/login")) return FormResult(false, "登录已失效，请重新登录", null)
         return interpretSubmit(res, "发帖")
     }
@@ -896,8 +919,29 @@ object DataRepo {
         MineBbs.search(keywords, type)
     }
 
-    suspend fun replyThread(threadId: String, text: String, markdown: Boolean = true): FormResult = withContext(Dispatchers.IO) {
-        MineBbs.replyThread(threadId, text, markdown)
+    suspend fun replyThread(
+        threadId: String,
+        text: String,
+        markdown: Boolean = true,
+        form: ReplyForm? = null
+    ): FormResult = withContext(Dispatchers.IO) {
+        MineBbs.replyThread(threadId, text, markdown, form)
+    }
+
+    suspend fun replyForm(threadId: String, fallbackUrl: String = ""): ReplyForm =
+        withContext(Dispatchers.IO) {
+            MineBbs.replyForm(threadId, fallbackUrl)
+        }
+
+    suspend fun uploadAttachment(
+        context: Context,
+        slot: AttachmentSlot,
+        uri: Uri,
+        fileName: String,
+        size: Long,
+        referer: String
+    ): UploadedAttachment = withContext(Dispatchers.IO) {
+        AttachmentUploader.upload(context, slot, uri, fileName, size, referer)
     }
 
     suspend fun threadForm(forumUrl: String): PostThreadForm = withContext(Dispatchers.IO) {
@@ -926,7 +970,8 @@ object DataRepo {
         redPacketMessage: String = "",
         currencyId: String? = null,
         rewardAmount: Int = 0,
-        rewardCurrencyId: String? = null
+        rewardCurrencyId: String? = null,
+        form: PostThreadForm? = null
     ): FormResult = withContext(Dispatchers.IO) {
         MineBbs.createThread(
             forumUrl = forumUrl,
@@ -945,7 +990,8 @@ object DataRepo {
             redPacketMessage = redPacketMessage,
             currencyId = currencyId,
             rewardAmount = rewardAmount,
-            rewardCurrencyId = rewardCurrencyId
+            rewardCurrencyId = rewardCurrencyId,
+            form = form
         )
     }
 }

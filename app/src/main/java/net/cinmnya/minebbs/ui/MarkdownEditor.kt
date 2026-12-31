@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,6 +74,32 @@ fun MarkdownSwitch(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.scale(0.82f)
         )
+    }
+}
+
+/** 紧凑的 Markdown 开关按钮，和附件等工具并排放。 */
+@Composable
+fun MarkdownToggleChip(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val padding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+    val shape = RoundedCornerShape(8.dp)
+    if (checked) {
+        Button(
+            onClick = { onCheckedChange(false) },
+            contentPadding = padding,
+            modifier = modifier.height(32.dp),
+            shape = shape
+        ) { Text("Markdown", fontSize = 12.sp) }
+    } else {
+        OutlinedButton(
+            onClick = { onCheckedChange(true) },
+            contentPadding = padding,
+            modifier = modifier.height(32.dp),
+            shape = shape
+        ) { Text("Markdown", fontSize = 12.sp) }
     }
 }
 

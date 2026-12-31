@@ -246,6 +246,14 @@ class ForumParserTest {
         assertTrue(f.token.isNotEmpty())
         assertTrue(f.hidden.containsKey("attachment_hash"))
         assertFalse(f.hidden.keys.any { it.startsWith("_xfSet") })
+        val upload = f.upload
+        assertNotNull(upload)
+        assertTrue(upload!!.uploadUrl.startsWith("https://www.minebbs.com/attachments/upload?type=post"))
+        assertTrue(upload.uploadUrl.contains("thread_id]=51719"))
+        assertTrue(upload.uploadUrl.contains(f.hidden["attachment_hash"].orEmpty()))
+        assertEquals(f.token, upload.token)
+        assertTrue(upload.accept.contains(".zip"))
+        assertTrue(upload.accept.contains(".png"))
     }
 
     @Test
@@ -256,6 +264,46 @@ class ForumParserTest {
         assertTrue(f.prefixes.any { it.value == "124" && it.label == "更新报告" })
         assertTrue(f.licenses.any { it.value == "cc0" })
         assertTrue(f.hasSourceUrl)
+        val upload = f.upload
+        assertNotNull(upload)
+        assertTrue(upload!!.uploadUrl.contains("type=post"))
+        assertTrue(upload.uploadUrl.contains("node_id]=160"))
+        assertTrue(upload.uploadUrl.contains(f.hidden["attachment_hash"].orEmpty()))
+        assertTrue(upload.accept.isNotEmpty())
+    }
+
+    @Test
+    fun parseThreadIncludesAttachmentList() {
+        val html = """
+            <html data-template="thread_view"><body>
+            <article class="message message--post" data-author="小明">
+              <div class="message-body">
+                <div class="bbWrapper"><p>看看这个文件</p></div>
+                <div class="message-attachments">
+                  <ul class="attachmentList">
+                    <li class="file">
+                      <a class="file-preview" href="/attachments/demo-zip.1/">
+                        <img src="/data/attachments/0/1-thumb.jpg" alt="demo.zip" class="file-thumbnail">
+                      </a>
+                      <div class="file-info">
+                        <a class="file-name" href="/attachments/demo-zip.1/">demo.zip</a>
+                        <span class="file-meta">12 KB</span>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </article>
+            </body></html>
+        """.trimIndent()
+        val d = ForumParser.parseThread(html)
+        assertEquals(1, d.posts.size)
+        val body = d.posts[0].bodyHtml
+        assertTrue(body.contains("postAttachments"))
+        assertTrue(body.contains("https://www.minebbs.com/attachments/demo-zip.1/"))
+        assertTrue(body.contains("https://www.minebbs.com/data/attachments/0/1-thumb.jpg"))
+        assertTrue(body.contains("demo.zip"))
+        assertTrue(body.contains("12 KB"))
     }
 
     @Test
@@ -340,6 +388,7 @@ class ForumParserTest {
               <input type="hidden" name="_xfToken" value="tok">
               <input type="hidden" name="attachment_hash" value="hash">
               <textarea name="message_html"></textarea>
+              <a class="button js-attachmentUpload" href="/attachments/upload?type=conversation_message&amp;context[conversation_id]=7&amp;hash=hash" data-accept=".png,.zip,.pdf">添加附件</a>
             </form>
             </body></html>
         """.trimIndent()
@@ -352,6 +401,13 @@ class ForumParserTest {
         assertEquals("https://www.minebbs.com/direct-messages/test.99/reply", d.replyForm!!.action)
         assertEquals("tok", d.replyForm!!.token)
         assertEquals("hash", d.replyForm!!.hidden["attachment_hash"])
+        val upload = d.replyForm!!.upload
+        assertNotNull(upload)
+        assertTrue(upload!!.uploadUrl.startsWith("https://www.minebbs.com/attachments/upload?"))
+        assertTrue(upload.uploadUrl.contains("type=conversation_message"))
+        assertTrue(upload.uploadUrl.contains("hash=hash"))
+        assertEquals("tok", upload.token)
+        assertEquals(listOf(".png", ".zip", ".pdf"), upload.accept)
     }
 
     @Test
@@ -613,6 +669,7 @@ class ForumParserTest {
               <input type="text" name="recipients" value="chenchenmiaomiao">
               <input type="text" name="title">
               <textarea name="message_html" class="input"></textarea>
+              <a class="button js-attachmentUpload" href="/attachments/upload?type=conversation_message&amp;context[conversation_id]=0&amp;hash=hash" data-accept=".png,.zip">添加附件</a>
               <button type="submit">发送</button>
             </form></body></html>
         """.trimIndent()
@@ -625,6 +682,11 @@ class ForumParserTest {
         assertEquals("title", f.titleName)
         assertEquals("hash", f.hidden["attachment_hash"])
         assertTrue(f.hasMessageField)
+        val upload = f.upload
+        assertNotNull(upload)
+        assertTrue(upload!!.uploadUrl.contains("/attachments/upload?type=conversation_message"))
+        assertEquals("conv-token", upload.token)
+        assertEquals(listOf(".png", ".zip"), upload.accept)
         assertNull(ForumParser.parseConversationForm("<html><body><form action='/login/login/'></form></body></html>"))
     }
 

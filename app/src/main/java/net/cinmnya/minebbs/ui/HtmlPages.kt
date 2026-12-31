@@ -146,6 +146,11 @@ th,td{border:1px solid var(--line);padding:5px 7px;text-align:left}
 .section{margin:16px 14px 0;font-size:15px;font-weight:700;color:var(--fg)}
 .res-body{padding:8px 14px 14px}
 .notice{margin:16px 14px;padding:10px 12px;text-align:center;font-size:13px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:8px}
+.postAttachments{margin-top:10px;padding-top:8px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.attItem{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.attThumb{display:block;max-width:220px;max-height:220px;border-radius:6px;object-fit:cover}
+.attName{font-size:13px;color:var(--link)}
+.attMeta{font-size:11.5px;color:var(--muted)}
 """
 
 private fun shell(dark: Boolean, body: String): String {

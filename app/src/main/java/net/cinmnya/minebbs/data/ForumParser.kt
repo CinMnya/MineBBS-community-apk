@@ -76,6 +76,54 @@ object ForumParser {
         return Markdown.renderMdBlocks(c.html())
     }
 
+    /** 把帖子/私信下方的附件列表转成简单 HTML，拼到正文后面展示。 */
+    private fun attachmentListHtml(item: Element): String {
+        val box = item.selectFirst(".message-attachments") ?: return ""
+        val files = box.select(".attachmentList li.file, .attachmentList > li")
+            .ifEmpty { box.select(".attachmentList .file") }
+        if (files.isEmpty()) return ""
+        val sb = StringBuilder("<div class=\"postAttachments\">")
+        for (li in files) {
+            val linkEl = li.selectFirst("a.file-name[href], .file-info a[href], a.file-preview[href]")
+            val link = abs(linkEl?.attr("href"), BASE).orEmpty()
+            val img = li.selectFirst("img[src], img[data-src]")
+            val thumb = abs(
+                img?.let { it.attr("data-src").ifBlank { it.attr("src") } },
+                BASE
+            )
+            val name = cleanText(
+                li.selectFirst(".file-name")?.text()
+                    ?: img?.attr("alt").orEmpty()
+            ).ifEmpty { "附件" }
+            val meta = cleanText(li.selectFirst(".file-meta")?.text())
+            val href = link.ifEmpty { thumb.orEmpty() }
+            sb.append("<div class=\"attItem\">")
+            if (!thumb.isNullOrBlank() && thumb != href) {
+                if (href.isNotBlank()) sb.append("<a href=\"").append(escHtml(href)).append("\">")
+                sb.append("<img class=\"attThumb\" src=\"").append(escHtml(thumb)).append("\" alt=\"\">")
+                if (href.isNotBlank()) sb.append("</a>")
+            }
+            if (href.isNotBlank()) {
+                sb.append("<a class=\"attName\" href=\"").append(escHtml(href)).append("\">")
+                    .append(escHtml(name)).append("</a>")
+            } else {
+                sb.append("<span class=\"attName\">").append(escHtml(name)).append("</span>")
+            }
+            if (meta.isNotEmpty()) {
+                sb.append("<span class=\"attMeta\">").append(escHtml(meta)).append("</span>")
+            }
+            sb.append("</div>")
+        }
+        sb.append("</div>")
+        return sb.toString()
+    }
+
+    private fun escHtml(s: String): String = s
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
     // ------------------------------------------------------------------ 首页
 
     fun parseHome(html: String): HomeData {
@@ -422,7 +470,7 @@ object ForumParser {
                 userTitle = userTitle,
                 date = timeText,
                 floor = floor,
-                bodyHtml = cleanBody(wrapper, BASE),
+                bodyHtml = cleanBody(wrapper, BASE) + attachmentListHtml(item),
                 reactions = reactions,
                 isStarter = item.hasClass("message-threadStarterPost"),
                 modActions = postModActions
@@ -1133,6 +1181,22 @@ object ForumParser {
         }
     }
 
+    /** 从表单里找附件上传入口（需要 attachment_hash 和上传链接同时存在）。 */
+    private fun attachmentSlot(form: Element, doc: Document, token: String): AttachmentSlot? {
+        if (token.isBlank()) return null
+        val hash = form.selectFirst("input[name=attachment_hash]")?.attr("value").orEmpty()
+        if (hash.isBlank()) return null
+        val link = form.selectFirst("a.js-attachmentUpload[href], a[href*='/attachments/upload']")
+            ?: doc.selectFirst("a.js-attachmentUpload[href], a[href*='/attachments/upload']")
+            ?: return null
+        val uploadUrl = abs(link.attr("href"), BASE) ?: return null
+        val accept = link.attr("data-accept")
+            .split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        return AttachmentSlot(uploadUrl = uploadUrl, token = token, accept = accept)
+    }
+
     fun parseReplyForm(html: String): ReplyForm {
         val doc = Jsoup.parse(html, BASE)
         val form = doc.selectFirst("form[action*='/add-reply']")
@@ -1146,7 +1210,12 @@ object ForumParser {
             form.selectFirst("input[name=$name]")?.attr("value")
                 ?.takeIf { it.isNotBlank() }?.let { hidden[name] = it }
         }
-        return ReplyForm(action = action, token = token, hidden = hidden)
+        return ReplyForm(
+            action = action,
+            token = token,
+            hidden = hidden,
+            upload = attachmentSlot(form, doc, token)
+        )
     }
 
     fun parsePostThreadForm(html: String): PostThreadForm {
@@ -1216,7 +1285,8 @@ object ForumParser {
             hasReward = hasReward,
             rewardCurrencies = rewardCurrencies,
             paymentPasswordSet = paymentPasswordSet,
-            paymentPasswordUrl = paymentPasswordUrl
+            paymentPasswordUrl = paymentPasswordUrl,
+            upload = attachmentSlot(form, doc, token)
         )
     }
 
@@ -1244,7 +1314,12 @@ object ForumParser {
             form.selectFirst("input[name=$name]")?.attr("value")
                 ?.takeIf { it.isNotBlank() }?.let { hidden[name] = it }
         }
-        return ReplyForm(action = action, token = token, hidden = hidden)
+        return ReplyForm(
+            action = action,
+            token = token,
+            hidden = hidden,
+            upload = attachmentSlot(form, doc, token)
+        )
     }
 
     fun parseConversation(html: String): ConversationData {
@@ -1278,7 +1353,7 @@ object ForumParser {
                 ),
                 userTitle = item.selectFirst(".userTitle")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
                 date = item.selectFirst(".message-attribution time")?.text()?.let { cleanText(it) },
-                bodyHtml = cleanBody(wrapper, BASE),
+                bodyHtml = cleanBody(wrapper, BASE) + attachmentListHtml(item),
                 isMine = me.isNotEmpty() && author == me
             )
         }
@@ -1613,7 +1688,8 @@ object ForumParser {
             recipientsName = recipientsEl?.attr("name")?.takeIf { it.isNotBlank() } ?: "recipients",
             recipientsValue = recipientsEl?.attr("value").orEmpty(),
             titleName = titleEl?.attr("name")?.takeIf { it.isNotBlank() } ?: "title",
-            hasMessageField = hasMessage
+            hasMessageField = hasMessage,
+            upload = attachmentSlot(form, doc, token)
         )
     }
 

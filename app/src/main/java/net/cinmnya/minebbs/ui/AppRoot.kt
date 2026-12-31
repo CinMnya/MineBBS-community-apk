@@ -47,7 +47,6 @@ sealed interface Route {
     data class Reply(val threadUrl: String, val threadId: String) : Route
     data class NewThread(val forumUrl: String, val forumTitle: String) : Route
     data class Conversation(val url: String) : Route
-    data class ConversationReply(val url: String) : Route
     data class Member(val url: String) : Route
     data class SimplePage(val url: String, val title: String) : Route
     data object AccountDetails : Route
@@ -57,6 +56,7 @@ sealed interface Route {
     data object Accounts : Route
     data object ResourceChooser : Route
     data object Settings : Route
+    data object About : Route
     data class ModeratorPanel(val url: String = "${MineBbs.BASE}/moderatorpanel/") : Route
     data class ApprovalQueue(val url: String = "${MineBbs.BASE}/approval-queue/") : Route
     data class ModeratorSubPage(val url: String, val title: String) : Route
@@ -303,16 +303,6 @@ fun AppRoot() {
                     url = route.url,
                     onBack = pop,
                     onOpenUrl = ::openUrl,
-                    onReply = { stack.add(Route.ConversationReply(route.url)) },
-                    onOpenWeb = { stack.add(Route.Web(route.url, "私信")) }
-                )
-                is Route.ConversationReply -> ConversationReplyScreen(
-                    url = route.url,
-                    onBack = pop,
-                    onDone = {
-                        pop()
-                        AuthGate.finished.value += 1
-                    },
                     onOpenWeb = { stack.add(Route.Web(route.url, "私信")) }
                 )
                 is Route.Member -> MemberScreen(
@@ -353,6 +343,7 @@ fun AppRoot() {
                     onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
                 )
                 is Route.Settings -> SettingsScreen(onBack = pop)
+                is Route.About -> AboutScreen(onBack = pop)
                 is Route.ResourceCategory -> ResourceCategoryScreen(
                     url = route.url,
                     fallbackTitle = route.title,
@@ -545,7 +536,8 @@ fun AppRoot() {
                             onLogin = { stack.add(Route.Login()) },
                             onLoggedOut = { refreshAll() },
                             onAccounts = { stack.add(Route.Accounts) },
-                            onSettings = { stack.add(Route.Settings) }
+                            onSettings = { stack.add(Route.Settings) },
+                            onAbout = { stack.add(Route.About) }
                         )
                     }
                 }

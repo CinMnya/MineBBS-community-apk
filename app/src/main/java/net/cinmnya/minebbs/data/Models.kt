@@ -191,7 +191,23 @@ data class ConversationForm(
     val recipientsName: String = "recipients",
     val recipientsValue: String = "",
     val titleName: String = "title",
-    val hasMessageField: Boolean = true
+    val hasMessageField: Boolean = true,
+    val upload: AttachmentSlot? = null
+)
+
+/** 页面上附件上传入口的信息：上传地址（含 hash）、校验 token、允许的扩展名。 */
+data class AttachmentSlot(
+    val uploadUrl: String,
+    val token: String,
+    val accept: List<String> = emptyList()
+)
+
+/** 上传成功后站点返回的附件信息。 */
+data class UploadedAttachment(
+    val id: String = "",
+    val name: String = "",
+    val link: String? = null,
+    val thumbUrl: String? = null
 )
 
 /** 通用原生表单字段，用于注册、找回密码等站点页面。 */
@@ -420,7 +436,8 @@ data class FormResult(
 data class ReplyForm(
     val action: String,
     val token: String,
-    val hidden: Map<String, String>
+    val hidden: Map<String, String>,
+    val upload: AttachmentSlot? = null
 )
 
 data class PostThreadForm(
@@ -438,7 +455,8 @@ data class PostThreadForm(
     val hasReward: Boolean = false,
     val rewardCurrencies: List<SelectOption> = emptyList(),
     val paymentPasswordSet: Boolean = true,
-    val paymentPasswordUrl: String? = null
+    val paymentPasswordUrl: String? = null,
+    val upload: AttachmentSlot? = null
 )
 
 /** 通用原生页面的列表项，用于会员的近期信息、资源、勋章、背包等子页面。 */
