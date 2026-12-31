@@ -77,7 +77,7 @@ fun GenericFormScreen(
         TopBar(
             title = title,
             onBack = onBack,
-            actions = { TextButton(onClick = onOpenWeb) { Text("用网页") } }
+            actions = { OpenWebAction(onClick = onOpenWeb) }
         )
         when (val s = state) {
             is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -364,8 +364,14 @@ private fun GenericFormContent(
                     try {
                         val r = DataRepo.submitGenericForm(form, values.toMap())
                         if (r.ok) {
-                            success = r.message ?: "提交成功"
-                            nextUrl = r.nextUrl
+                            val isUserSearch = form.pageUrl.contains("/moderatorpanel/user/search") ||
+                                form.action.contains("/moderatorpanel/user/")
+                            if (isUserSearch && !r.nextUrl.isNullOrBlank()) {
+                                onOpenNext(r.nextUrl)
+                            } else {
+                                success = r.message ?: "提交成功"
+                                nextUrl = r.nextUrl
+                            }
                         } else {
                             error = r.message ?: "提交失败"
                             needWeb = r.needWeb

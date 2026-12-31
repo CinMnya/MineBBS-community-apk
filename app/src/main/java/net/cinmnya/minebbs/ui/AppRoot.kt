@@ -2,10 +2,19 @@ package net.cinmnya.minebbs.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Email
@@ -14,10 +23,13 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,13 +55,14 @@ sealed interface Route {
     data class Resource(val url: String) : Route
     data class Web(val url: String, val title: String, val refreshOnExit: Boolean = false, val closeOnLogin: Boolean = false) : Route
     data class Login(val addMode: Boolean = false) : Route
-    data object Search : Route
+    data class Search(val session: SearchSession = SearchSession()) : Route
     data class Reply(val threadUrl: String, val threadId: String) : Route
     data class NewThread(val forumUrl: String, val forumTitle: String) : Route
     data class Conversation(val url: String) : Route
     data class Member(val url: String) : Route
     data class SimplePage(val url: String, val title: String) : Route
     data object AccountDetails : Route
+    data object AvatarEdit : Route
     data class NewConversation(val url: String, val to: String) : Route
     data class GenericForm(val url: String, val title: String) : Route
     data class ResourceCategory(val url: String, val title: String) : Route
@@ -57,9 +70,13 @@ sealed interface Route {
     data object ResourceChooser : Route
     data object Settings : Route
     data object About : Route
-    data class ModeratorPanel(val url: String = "${MineBbs.BASE}/moderatorpanel/") : Route
+    data class ModeratorPanel(
+        val url: String = "${MineBbs.BASE}/moderatorpanel/",
+        val tabState: androidx.compose.runtime.MutableIntState = androidx.compose.runtime.mutableIntStateOf(0)
+    ) : Route
     data class ApprovalQueue(val url: String = "${MineBbs.BASE}/approval-queue/") : Route
     data class ModeratorSubPage(val url: String, val title: String) : Route
+    data class ModeratorUserSearch(val url: String = "${MineBbs.BASE}/moderatorpanel/user/search") : Route
 }
 
 private data class NavItem(val label: String, val icon: ImageVector)
@@ -124,6 +141,14 @@ fun AppRoot() {
             stack.add(Route.AccountDetails)
             return
         }
+        if (Regex("""^/account/email/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.GenericForm(clean, "更改邮箱"))
+            return
+        }
+        if (Regex("""^/account/avatar/?(\?.*)?$""").matches(rest)) {
+            stack.add(Route.AvatarEdit)
+            return
+        }
         if (Regex("""^/moderatorpanel/?(\?.*)?$""").matches(rest)) {
             stack.add(Route.ModeratorPanel(clean))
             return
@@ -133,7 +158,7 @@ fun AppRoot() {
             return
         }
         if (Regex("""^/moderatorpanel/user/search(?:[/?#]|$)""").containsMatchIn(rest)) {
-            stack.add(Route.GenericForm(clean, "搜索用户"))
+            stack.add(Route.ModeratorUserSearch(clean))
             return
         }
         if (rest.startsWith("/moderatorpanel/") || rest.startsWith("/approval-queue/")) {
@@ -239,7 +264,7 @@ fun AppRoot() {
             return
         }
         if (Regex("""^/search/(\?.*)?$""").matches(rest)) {
-            stack.add(Route.Search)
+            stack.add(Route.Search())
             return
         }
         stack.add(Route.Web(clean, "网页", refreshOnExit = rest.startsWith("/logout")))
@@ -363,8 +388,17 @@ fun AppRoot() {
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { stack.add(Route.Web("${MineBbs.BASE}/account/", "账户设置")) }
                 )
+                is Route.AvatarEdit -> AvatarEditScreen(
+                    onBack = pop,
+                    onDone = {
+                        pop()
+                        AuthGate.finished.value += 1
+                    },
+                    onOpenWeb = { stack.add(Route.Web("${MineBbs.BASE}/account/avatar", "修改头像")) }
+                )
                 is Route.ModeratorPanel -> ModeratorPanelScreen(
                     url = route.url,
+                    tabState = route.tabState,
                     onBack = pop,
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
@@ -378,6 +412,12 @@ fun AppRoot() {
                 is Route.ModeratorSubPage -> ModeratorSubPageScreen(
                     url = route.url,
                     fallbackTitle = route.title,
+                    onBack = pop,
+                    onOpenUrl = ::openUrl,
+                    onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
+                )
+                is Route.ModeratorUserSearch -> ModeratorUserSearchScreen(
+                    url = route.url,
                     onBack = pop,
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { url, title -> stack.add(Route.Web(url, title)) }
@@ -452,6 +492,7 @@ fun AppRoot() {
                     onOpenForm = { url, title -> stack.add(Route.GenericForm(url, title)) }
                 )
                 is Route.Search -> SearchScreen(
+                    session = route.session,
                     onBack = pop,
                     onOpenUrl = ::openUrl,
                     onOpenWeb = { url, title -> stack.add(Route.Web(url, title, refreshOnExit = false)) }
@@ -499,14 +540,50 @@ fun AppRoot() {
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    NavigationBar {
-                        NAV_ITEMS.forEachIndexed { i, item ->
-                            NavigationBarItem(
-                                selected = tab == i,
-                                onClick = { tab = i },
-                                icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label) }
-                            )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .navigationBarsPadding()
+                    ) {
+                        RowDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceAround
+                        ) {
+                            NAV_ITEMS.forEachIndexed { i, item ->
+                                val selected = tab == i
+                                val tint = if (selected) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { tab = i }
+                                        .padding(vertical = 5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        item.icon,
+                                        contentDescription = item.label,
+                                        tint = tint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = tint,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -520,7 +597,8 @@ fun AppRoot() {
                         0 -> HomeScreen(
                             onOpenUrl = ::openUrl,
                             onLogin = { stack.add(Route.Login()) },
-                            onCompose = { url, title -> stack.add(Route.NewThread(url, title)) }
+                            onCompose = { url, title -> stack.add(Route.NewThread(url, title)) },
+                            onOpenMe = { tab = 4 }
                         )
                         1 -> ForumTabScreen(::openUrl)
                         2 -> ResourcesTabScreen(

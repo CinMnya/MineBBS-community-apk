@@ -53,7 +53,7 @@ fun ResourceChooserScreen(
             title = title,
             onBack = onBack,
             actions = {
-                TextButton(onClick = { onOpenWeb(url, "发布资源") }) { Text("用网页") }
+                OpenWebAction { onOpenWeb(url, "发布资源") }
             }
         )
         StateHost(state, onRetry = { reload++ }) { data ->

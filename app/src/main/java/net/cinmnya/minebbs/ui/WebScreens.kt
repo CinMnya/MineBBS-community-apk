@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.MineBbs
@@ -125,6 +126,7 @@ fun WebScreen(
     var webRef by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var loginHandled by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(
         Modifier
@@ -137,6 +139,14 @@ fun WebScreen(
             onBack = {
                 val wv = webRef
                 if (wv != null && wv.canGoBack()) wv.goBack() else onBack()
+            },
+            actions = {
+                OpenWebAction(contentDescription = "用系统浏览器打开") {
+                    val target = webRef?.url?.takeIf { it.startsWith("http") } ?: url
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                    }
+                }
             }
         )
         if (progress in 1..99) {

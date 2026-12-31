@@ -33,8 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.cinmnya.minebbs.data.AuthGate
@@ -149,14 +155,14 @@ fun TopBar(
     onBack: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {}
 ) {
-    val bg = MaterialTheme.colorScheme.surface
+    val bg = MaterialTheme.colorScheme.background
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(bg)
             .statusBarsPadding()
-            .height(52.dp)
-            .padding(horizontal = 4.dp),
+            .height(56.dp)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
@@ -168,14 +174,15 @@ fun TopBar(
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = if (onBack == null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         actions()
-        Spacer(Modifier.size(8.dp))
+        Spacer(Modifier.size(4.dp))
     }
 }
 
@@ -186,19 +193,67 @@ fun RefreshAction(onClick: () -> Unit) {
     }
 }
 
+private val OpenExternalIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "OpenExternal",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // Rounded square box (top-right corner open)
+            moveTo(14f, 4f)
+            horizontalLineTo(19f)
+            verticalLineTo(9f)
+            moveTo(10f, 14f)
+            lineTo(19f, 5f)
+            moveTo(19f, 13f)
+            verticalLineTo(18f)
+            curveTo(19f, 19.1f, 18.1f, 20f, 17f, 20f)
+            horizontalLineTo(6f)
+            curveTo(4.9f, 20f, 4f, 19.1f, 4f, 18f)
+            verticalLineTo(7f)
+            curveTo(4f, 5.9f, 4.9f, 5f, 6f, 5f)
+            horizontalLineTo(11f)
+        }
+    }.build()
+}
+
+/** 统一的外链/用网页打开图标按钮，替代顶栏生硬的文字按钮。 */
+@Composable
+fun OpenWebAction(
+    contentDescription: String = "在网页中打开",
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = OpenExternalIcon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
 @Composable
 fun PrefixTag(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(3.dp))
-            .padding(horizontal = 5.dp, vertical = 1.dp)
+            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             fontSize = 11.sp,
-            lineHeight = 15.sp,
-            fontWeight = FontWeight.Medium,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
     }
@@ -206,29 +261,33 @@ fun PrefixTag(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun PriceTag(text: String, modifier: Modifier = Modifier) {
+    val dark = useDarkTheme()
+    val bg = if (dark) Color(0xFF3A2910) else Color(0xFFFFF1DA)
+    val fg = if (dark) Color(0xFFFFC56B) else Color(0xFF9C5B00)
     Box(
         modifier = modifier
-            .background(Color(0xFFFFF0D6), RoundedCornerShape(3.dp))
-            .padding(horizontal = 5.dp, vertical = 1.dp)
+            .background(bg, RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
-            color = Color(0xFF9A5B00),
+            color = fg,
             fontSize = 11.sp,
-            lineHeight = 15.sp,
-            fontWeight = FontWeight.Medium,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
     }
 }
 
 @Composable
-fun RowDivider() {
+fun RowDivider(horizontalPadding: Dp = 0.dp) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(1.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant)
+            .padding(horizontal = horizontalPadding)
+            .height(0.6.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
     )
 }
 

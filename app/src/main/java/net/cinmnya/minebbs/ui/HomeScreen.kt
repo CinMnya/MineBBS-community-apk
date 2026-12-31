@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,7 +76,8 @@ import net.cinmnya.minebbs.data.MineBbs
 fun HomeScreen(
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit = {},
-    onCompose: (String, String) -> Unit = { _, _ -> }
+    onCompose: (String, String) -> Unit = { _, _ -> },
+    onOpenMe: () -> Unit = {}
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
     var signing by remember { mutableStateOf(false) }
@@ -83,7 +86,11 @@ fun HomeScreen(
     val (state, _) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val loggedIn = MineBbs.isLoggedIn()
+    val gate = AuthGate.finished.value
+    val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
+    val cachedAvatar = remember(gate) { if (loggedIn) DataRepo.cachedAccount()?.avatar else null }
+    val accountState = if (loggedIn) rememberLoad("home-avatar", gate) { DataRepo.account() }.first else null
+    val avatarUrl = (accountState as? LoadState.Ok)?.value?.avatar ?: cachedAvatar
     val homeData = (state as? LoadState.Ok)?.value
 
     fun doSign(sign: DailySign) {
@@ -120,20 +127,87 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        TopBar(
-            title = "MineBBS",
-            actions = {
-                IconButton(onClick = {
-                    if (!loggedIn) onLogin() else showPicker = true
-                }) {
-                    Icon(Icons.Filled.Add, contentDescription = "发帖")
+        // 小黑盒风格顶部栏：品牌标识 + 胶囊搜索框 + 圆形发帖按钮
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = avatarUrl,
+                    contentDescription = "个人中心",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onOpenMe() }
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onOpenMe() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = "个人中心",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-                IconButton(onClick = { onOpenUrl("https://www.minebbs.com/search/") }) {
-                    Icon(Icons.Filled.Search, contentDescription = "搜索")
-                }
-                RefreshAction { refreshToken++ }
             }
-        )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { onOpenUrl("https://www.minebbs.com/search/") }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = "搜索",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "搜索帖子、插件、模组…",
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable { if (!loggedIn) onLogin() else showPicker = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = "发帖",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        RowDivider()
         StateHost(state, onRetry = { refreshToken++ }) { data ->
             HomeList(
                 data = data,
@@ -154,7 +228,15 @@ fun HomeScreen(
         }.distinctBy { it.second.url }
         AlertDialog(
             onDismissRequest = { showPicker = false },
-            title = { Text("选择版块发帖") },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "选择版块发帖",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
             text = {
                 LazyColumn(Modifier.heightIn(max = 440.dp)) {
                     var lastCat: String? = null
@@ -212,7 +294,7 @@ private fun HomeList(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
-        data.sign?.let { sign ->
+        data.sign?.takeIf { !it.signed }?.let { sign ->
             item(key = "sign") {
                 SignCard(
                     sign = sign,
@@ -282,15 +364,16 @@ private fun SignCard(
     onLogin: () -> Unit,
     onRetry: () -> Unit
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(16.dp)
     val bg = if (sign.signed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .clip(shape)
             .background(bg, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -376,15 +459,15 @@ private fun HomeCarousel(items: List<CarouselItem>, applyUrl: String?, onOpenUrl
             }
         }
     }
-    Column(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+    Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
         Box(Modifier.fillMaxWidth()) {
             HorizontalPager(
                 state = state,
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                pageSpacing = 8.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                pageSpacing = 10.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(178.dp)
             ) { page ->
                 val item = items[page]
                 AsyncImage(
@@ -393,7 +476,7 @@ private fun HomeCarousel(items: List<CarouselItem>, applyUrl: String?, onOpenUrl
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable(enabled = item.link.isNotBlank()) { onOpenUrl(item.link) }
                 )
@@ -418,19 +501,21 @@ private fun HomeCarousel(items: List<CarouselItem>, applyUrl: String?, onOpenUrl
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 7.dp),
+                    .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.indices.forEach { i ->
+                    val active = i == state.currentPage
                     Box(
                         Modifier
-                            .padding(horizontal = 2.5.dp)
-                            .size(if (i == state.currentPage) 7.dp else 5.dp)
-                            .clip(CircleShape)
+                            .padding(horizontal = 3.dp)
+                            .height(3.5.dp)
+                            .width(if (active) 20.dp else 8.dp)
+                            .clip(RoundedCornerShape(50))
                             .background(
-                                if (i == state.currentPage) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
+                                if (active) MaterialTheme.colorScheme.onBackground
+                                else MaterialTheme.colorScheme.outline
                             )
                     )
                 }
@@ -471,19 +556,27 @@ fun SectionTitle(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+            .padding(start = 14.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            Modifier
+                .width(3.5.dp)
+                .height(15.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f)
         )
         if (actionText != null && onAction != null) {
-            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                Text(actionText, fontSize = 12.5.sp)
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text(actionText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -491,14 +584,15 @@ fun SectionTitle(
 
 @Composable
 private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
-            .width(252.dp)
+            .width(264.dp)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .clickable { onOpenUrl(item.link) }
-            .padding(10.dp)
+            .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
             if (!item.icon.isNullOrBlank()) {
@@ -556,15 +650,16 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
 
 @Composable
 private fun CategoryCard(cat: HomeCategory, onOpenUrl: (String) -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
                 text = cat.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -582,9 +677,9 @@ private fun CategoryCard(cat: HomeCategory, onOpenUrl: (String) -> Unit) {
                 )
             }
         }
-        RowDivider()
+        RowDivider(horizontalPadding = 14.dp)
         cat.nodes.forEachIndexed { i, node ->
-            if (i > 0) RowDivider()
+            if (i > 0) RowDivider(horizontalPadding = 14.dp)
             NodeRow(node, onOpenUrl)
         }
     }
@@ -596,15 +691,15 @@ internal fun NodeIcon(title: String, size: Int) {
     Box(
         modifier = Modifier
             .size(size.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = title.trim().take(1).ifEmpty { "版" },
             fontSize = (size * 0.44f).sp,
             lineHeight = (size * 0.56f).sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onPrimaryContainer
         )
     }
@@ -696,15 +791,16 @@ fun NodeRow(node: HomeNode, onOpenUrl: (String) -> Unit) {
 
 @Composable
 private fun LatestCard(threads: List<LatestThread>, onOpenUrl: (String) -> Unit, title: String = "最新主题") {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
@@ -712,14 +808,14 @@ private fun LatestCard(threads: List<LatestThread>, onOpenUrl: (String) -> Unit,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        RowDivider()
+        RowDivider(horizontalPadding = 14.dp)
         threads.forEachIndexed { i, t ->
-            if (i > 0) RowDivider()
+            if (i > 0) RowDivider(horizontalPadding = 14.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenUrl(t.url) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!t.prefix.isNullOrBlank()) {
@@ -755,15 +851,16 @@ private fun LatestCard(threads: List<LatestThread>, onOpenUrl: (String) -> Unit,
 
 @Composable
 private fun LatestResourceCard(items: List<LatestResource>, onOpenUrl: (String) -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
                 text = "最新资源",
                 style = MaterialTheme.typography.titleMedium,
@@ -771,14 +868,14 @@ private fun LatestResourceCard(items: List<LatestResource>, onOpenUrl: (String) 
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        RowDivider()
+        RowDivider(horizontalPadding = 14.dp)
         items.forEachIndexed { i, r ->
-            if (i > 0) RowDivider()
+            if (i > 0) RowDivider(horizontalPadding = 14.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpenUrl(r.url) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 AsyncImage(

@@ -132,7 +132,7 @@ fun ReplyScreen(
             title = "回复主题",
             onBack = onBack,
             actions = {
-                TextButton(onClick = onOpenWeb) { Text("用网页") }
+                OpenWebAction(onClick = onOpenWeb)
             }
         )
         when (val s = state) {
@@ -390,7 +390,7 @@ fun NewThreadScreen(
             title = if (forumTitle.isBlank()) "发帖" else "发帖 · $forumTitle",
             onBack = onBack,
             actions = {
-                TextButton(onClick = onOpenWeb) { Text("用网页") }
+                OpenWebAction(onClick = onOpenWeb)
             }
         )
         when (val s = state) {

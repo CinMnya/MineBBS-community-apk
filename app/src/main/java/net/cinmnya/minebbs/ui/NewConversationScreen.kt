@@ -79,7 +79,7 @@ fun NewConversationScreen(
         TopBar(
             title = "发送私信",
             onBack = onBack,
-            actions = { TextButton(onClick = onOpenWeb) { Text("用网页") } }
+            actions = { OpenWebAction(onClick = onOpenWeb) }
         )
         when (val s = state) {
             is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

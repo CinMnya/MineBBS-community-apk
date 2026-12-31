@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,7 +58,7 @@ fun ThreadScreen(
     var modNotice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val (state, _) = rememberLoad(url, refreshToken) { DataRepo.thread(url) }
-    val dark = isSystemInDarkTheme()
+    val dark = useDarkTheme()
     val context = LocalContext.current
     val data = (state as? LoadState.Ok)?.value
     val topTitle = data?.prefix?.takeIf { it.isNotBlank() } ?: "帖子"
