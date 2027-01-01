@@ -68,10 +68,14 @@ fun AccountDetailsScreen(
             title = "账户设置",
             onBack = onBack,
             actions = {
-                TextButton(onClick = onOpenWeb) { Text("更多设置") }
+                OpenWebAction(contentDescription = "在网页中查看更多设置", onClick = onOpenWeb)
             }
         )
-        StateHost(state, onRetry = { refreshToken++ }) { details ->
+        StateHost(
+            state = state,
+            onRetry = { refreshToken++ },
+            loadingContent = { FormSkeleton() }
+        ) { details ->
             AccountDetailsForm(
                 details = details,
                 onOpenUrl = onOpenUrl,
@@ -110,97 +114,15 @@ private fun AccountDetailsForm(
             .padding(bottom = 28.dp)
     ) {
         // 基本账号信息
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            InfoRow(label = "用户名", value = details.username.ifBlank { "-" })
-            details.usernameNote?.let { note ->
-                Text(
-                    text = note,
-                    fontSize = 11.5.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            RowDivider()
-            InfoRow(
-                label = "手机号码",
-                value = details.phone?.takeIf { it.isNotBlank() } ?: "未绑定",
-                action = "更改",
-                onAction = {
-                    onOpenUrl(details.phoneChangeUrl ?: "https://www.minebbs.com/account/sms-verification")
-                }
-            )
-            RowDivider()
-            InfoRow(
-                label = "邮箱",
-                value = details.email?.takeIf { it.isNotBlank() } ?: "未绑定",
-                action = "更改",
-                onAction = {
-                    onOpenUrl(details.emailChangeUrl ?: "https://www.minebbs.com/account/email")
-                }
-            )
-            RowDivider()
-            Row(
-                modifier = Modifier
+        CardGroup(Modifier.padding(top = 8.dp)) {
+            Column(
+                Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenUrl(details.avatarChangeUrl ?: "https://www.minebbs.com/account/avatar") }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "头像",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "点击更换头像",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
-                }
-                if (!details.avatar.isNullOrBlank()) {
-                    AsyncImage(
-                        model = details.avatar,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                }
-            }
-        }
-
-        AccountSectionTitle("邮件选项")
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            CheckRow("接收新闻和更新电子邮件", receiveNews) { receiveNews = it }
-            CheckRow("接收活动摘要电子邮件", activitySummary) { activitySummary = it }
-        }
-
-        AccountSectionTitle("生日与地区")
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (!details.birthday.isNullOrBlank()) {
-                InfoRow(label = "出生日期", value = details.birthday)
-                details.birthdayNote?.let { note ->
+                InfoRow(label = "用户名", value = details.username.ifBlank { "-" })
+                details.usernameNote?.let { note ->
                     Text(
                         text = note,
                         fontSize = 11.5.sp,
@@ -208,58 +130,144 @@ private fun AccountDetailsForm(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                RowDivider()
+                InfoRow(
+                    label = "手机号码",
+                    value = details.phone?.takeIf { it.isNotBlank() } ?: "未绑定",
+                    action = "更改",
+                    onAction = {
+                        onOpenUrl(details.phoneChangeUrl ?: "https://www.minebbs.com/account/sms-verification")
+                    }
+                )
+                RowDivider()
+                InfoRow(
+                    label = "邮箱",
+                    value = details.email?.takeIf { it.isNotBlank() } ?: "未绑定",
+                    action = "更改",
+                    onAction = {
+                        onOpenUrl(details.emailChangeUrl ?: "https://www.minebbs.com/account/email")
+                    }
+                )
+                RowDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenUrl(details.avatarChangeUrl ?: "https://www.minebbs.com/account/avatar") }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "头像",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "点击更换头像",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    if (!details.avatar.isNullOrBlank()) {
+                        AsyncImage(
+                            model = details.avatar,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        )
+                    }
+                }
             }
-            CheckRow("显示生日", showBirthday) { showBirthday = it }
-            CheckRow("显示出生年份", showBirthYear) { showBirthYear = it }
-            OutlinedTextField(
-                value = location,
-                onValueChange = { location = it },
-                label = { Text("所在地（必填）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = website,
-                onValueChange = { website = it },
-                label = { Text("主页") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = about,
-                onValueChange = { about = it },
-                label = { Text("自我介绍") },
-                minLines = 3,
-                maxLines = 8,
-                modifier = Modifier.fillMaxWidth()
-            )
+        }
+
+        AccountSectionTitle("邮件选项")
+        CardGroup {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                CheckRow("接收新闻和更新电子邮件", receiveNews) { receiveNews = it }
+                CheckRow("接收活动摘要电子邮件", activitySummary) { activitySummary = it }
+            }
+        }
+
+        AccountSectionTitle("生日与地区")
+        CardGroup {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!details.birthday.isNullOrBlank()) {
+                    InfoRow(label = "出生日期", value = details.birthday)
+                    details.birthdayNote?.let { note ->
+                        Text(
+                            text = note,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                CheckRow("显示生日", showBirthday) { showBirthday = it }
+                CheckRow("显示出生年份", showBirthYear) { showBirthYear = it }
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("所在地（必填）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = website,
+                    onValueChange = { website = it },
+                    label = { Text("主页") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = about,
+                    onValueChange = { about = it },
+                    label = { Text("自我介绍") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         if (details.customFields.isNotEmpty()) {
             AccountSectionTitle("其他身份")
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                details.customFields.forEachIndexed { index, field ->
-                    OutlinedTextField(
-                        value = customValues.getOrNull(index)?.second.orEmpty(),
-                        onValueChange = { value ->
-                            customValues = customValues.toMutableList().also {
-                                if (index < it.size) it[index] = field.name to value
-                            }
-                        },
-                        label = { Text(field.label) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (field.isUrl) KeyboardType.Uri else KeyboardType.Text
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            CardGroup {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    details.customFields.forEachIndexed { index, field ->
+                        OutlinedTextField(
+                            value = customValues.getOrNull(index)?.second.orEmpty(),
+                            onValueChange = { value ->
+                                customValues = customValues.toMutableList().also {
+                                    if (index < it.size) it[index] = field.name to value
+                                }
+                            },
+                            label = { Text(field.label) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (field.isUrl) KeyboardType.Uri else KeyboardType.Text
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }

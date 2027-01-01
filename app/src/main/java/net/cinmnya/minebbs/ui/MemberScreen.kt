@@ -1,5 +1,8 @@
 package net.cinmnya.minebbs.ui
 
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,14 +28,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,11 +51,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import net.cinmnya.minebbs.data.AuthGate
+import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
 import net.cinmnya.minebbs.data.MemberData
 import net.cinmnya.minebbs.data.MemberPost
@@ -57,8 +74,36 @@ fun MemberScreen(
     onOpenWeb: () -> Unit,
     onMessage: (String, String) -> Unit
 ) {
-    var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, _) = rememberLoad(url, refreshToken) { DataRepo.member(url) }
+    var busyAction by remember { mutableStateOf<String?>(null) }
+    val load = rememberRefreshableLoad(url, initial = DataRepo.cachedMember(url)) {
+        DataRepo.member(url)
+    }
+    val state = load.state
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    fun toggleSwitch(actionKey: String, actionUrl: String, token: String, fallbackDone: String) {
+        if (busyAction != null) return
+        busyAction = actionKey
+        scope.launch {
+            try {
+                val r = DataRepo.performModSwitch(actionUrl, token, url)
+                Toast.makeText(
+                    context,
+                    r.message?.takeIf { it.isNotBlank() && it != "操作已完成" } ?: if (r.ok) fallbackDone else "操作失败",
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (r.ok) load.refresh()
+            } catch (e: ChallengeRequired) {
+                AuthGate.open(e.url)
+                Toast.makeText(context, "需要完成安全验证", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, friendlyError(e), Toast.LENGTH_SHORT).show()
+            } finally {
+                busyAction = null
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -72,11 +117,34 @@ fun MemberScreen(
             onBack = onBack,
             actions = {
                 OpenWebAction(onClick = onOpenWeb)
-                RefreshAction { refreshToken++ }
+                RefreshAction { load.refresh() }
             }
         )
-        StateHost(state, onRetry = { refreshToken++ }) { m ->
-            MemberContent(m, onOpenUrl, onMessage)
+        StateHost(
+            state = state,
+            onRetry = { load.refresh() },
+            loadingContent = { MemberProfileSkeleton() }
+        ) { m ->
+            AppPullToRefreshBox(
+                isRefreshing = load.isRefreshing,
+                onRefresh = { load.refresh() },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                MemberContent(
+                    m = m,
+                    busyAction = busyAction,
+                    onOpenUrl = onOpenUrl,
+                    onMessage = onMessage,
+                    onFollow = {
+                        val fUrl = m.followUrl ?: return@MemberContent
+                        toggleSwitch("follow", fUrl, m.xfToken, if (m.isFollowing) "已取消关注" else "已关注")
+                    },
+                    onIgnore = {
+                        val iUrl = m.ignoreUrl ?: return@MemberContent
+                        toggleSwitch("ignore", iUrl, m.xfToken, if (m.isIgnoring) "已取消屏蔽" else "已屏蔽")
+                    }
+                )
+            }
         }
     }
 }
@@ -85,8 +153,11 @@ fun MemberScreen(
 @Composable
 private fun MemberContent(
     m: MemberData,
+    busyAction: String?,
     onOpenUrl: (String) -> Unit,
-    onMessage: (String, String) -> Unit
+    onMessage: (String, String) -> Unit,
+    onFollow: () -> Unit,
+    onIgnore: () -> Unit
 ) {
     val cardShape = RoundedCornerShape(16.dp)
     Column(
@@ -165,16 +236,51 @@ private fun MemberContent(
                     }
                 }
 
-                if (!m.messageUrl.isNullOrBlank()) {
-                    Button(
-                        onClick = { onMessage(m.messageUrl, m.name) },
-                        shape = RoundedCornerShape(50),
+                if (!m.messageUrl.isNullOrBlank() || !m.followUrl.isNullOrBlank() || !m.ignoreUrl.isNullOrBlank()) {
+                    val grayColors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp)
-                            .offset(y = 20.dp)
-                            .height(36.dp)
-                    ) { Text("私信", fontSize = 13.sp) }
+                            .offset(y = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!m.followUrl.isNullOrBlank()) {
+                            val label = if (busyAction == "follow") "…" else if (m.isFollowing) "已关注" else "关注"
+                            Button(
+                                onClick = onFollow,
+                                enabled = busyAction == null,
+                                shape = RoundedCornerShape(50),
+                                colors = if (m.isFollowing) grayColors else ButtonDefaults.buttonColors(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) { Text(label, fontSize = 12.5.sp) }
+                        }
+                        if (!m.ignoreUrl.isNullOrBlank()) {
+                            val label = if (busyAction == "ignore") "…" else if (m.isIgnoring) "已屏蔽" else "屏蔽"
+                            Button(
+                                onClick = onIgnore,
+                                enabled = busyAction == null,
+                                shape = RoundedCornerShape(50),
+                                colors = grayColors,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) { Text(label, fontSize = 12.5.sp) }
+                        }
+                        if (!m.messageUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = { onMessage(m.messageUrl, m.name) },
+                                shape = RoundedCornerShape(50),
+                                colors = grayColors,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) { Text("私信", fontSize = 12.5.sp) }
+                        }
+                    }
                 }
             }
 
@@ -225,6 +331,14 @@ private fun MemberContent(
                     )
                 }
             }
+        }
+
+        // 主页背景音乐卡片
+        if (!m.musicUrl.isNullOrBlank()) {
+            ProfileMusicCard(
+                url = m.musicUrl,
+                title = m.musicTitle ?: "个人主页音乐"
+            )
         }
 
         // 数据统计卡片
@@ -332,7 +446,7 @@ private fun MemberContent(
                 RowDivider(horizontalPadding = 16.dp)
                 m.profilePosts.forEachIndexed { i, post ->
                     if (i > 0) RowDivider(horizontalPadding = 16.dp)
-                    MemberPostRow(post)
+                    MemberPostRow(post, onOpenUrl)
                 }
             }
         }
@@ -340,7 +454,187 @@ private fun MemberContent(
 }
 
 @Composable
-private fun MemberPostRow(post: MemberPost) {
+private fun ProfileMusicCard(url: String, title: String) {
+    val cardShape = RoundedCornerShape(16.dp)
+    var player by remember(url) { mutableStateOf<MediaPlayer?>(null) }
+    var preparing by remember(url) { mutableStateOf(false) }
+    var playing by remember(url) { mutableStateOf(false) }
+    var positionMs by remember(url) { mutableIntStateOf(0) }
+    var durationMs by remember(url) { mutableIntStateOf(0) }
+    var errorMsg by remember(url) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(url) {
+        onDispose {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            player = null
+        }
+    }
+
+    LaunchedEffect(playing, player) {
+        while (playing) {
+            val mp = player ?: break
+            positionMs = runCatching { mp.currentPosition }.getOrDefault(positionMs)
+            durationMs = runCatching { mp.duration }.getOrDefault(durationMs).coerceAtLeast(0)
+            delay(400)
+        }
+    }
+
+    fun togglePlay() {
+        val existing = player
+        if (existing != null) {
+            if (playing) {
+                runCatching { existing.pause() }
+                playing = false
+            } else {
+                runCatching { existing.start() }
+                playing = true
+            }
+            return
+        }
+        if (preparing) return
+        preparing = true
+        errorMsg = null
+        val mp = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            setOnPreparedListener {
+                preparing = false
+                durationMs = it.duration.coerceAtLeast(0)
+                it.start()
+                playing = true
+            }
+            setOnCompletionListener {
+                playing = false
+                positionMs = 0
+            }
+            setOnErrorListener { _, _, _ ->
+                preparing = false
+                playing = false
+                errorMsg = "音频加载失败"
+                runCatching { release() }
+                player = null
+                true
+            }
+        }
+        player = mp
+        runCatching {
+            mp.setDataSource(url)
+            mp.prepareAsync()
+        }.onFailure {
+            preparing = false
+            errorMsg = "音频地址无法播放"
+            runCatching { mp.release() }
+            player = null
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.surface, cardShape)
+            .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
+            .clickable { togglePlay() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                preparing -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                playing -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .height(13.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(MaterialTheme.colorScheme.onSurface)
+                    )
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .height(13.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(MaterialTheme.colorScheme.onSurface)
+                    )
+                }
+                else -> Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = "播放",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                val timeText = when {
+                    errorMsg != null -> errorMsg
+                    durationMs > 0 -> "${formatMusicTime(positionMs)} / ${formatMusicTime(durationMs)}"
+                    preparing -> "缓冲中…"
+                    else -> "点击播放"
+                }
+                if (!timeText.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = timeText,
+                        fontSize = 11.sp,
+                        color = if (errorMsg != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (durationMs > 0) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                )
+            }
+        }
+    }
+}
+
+private fun formatMusicTime(ms: Int): String {
+    val sec = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(sec / 60, sec % 60)
+}
+
+@Composable
+private fun MemberPostRow(post: MemberPost, onOpenUrl: (String) -> Unit) {
+    val openProfile: () -> Unit = {
+        val u = post.authorUrl
+        if (!u.isNullOrBlank()) onOpenUrl(u)
+    }
+    val hasUrl = !post.authorUrl.isNullOrBlank()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -356,13 +650,15 @@ private fun MemberPostRow(post: MemberPost) {
                     .size(34.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(enabled = hasUrl) { openProfile() }
             )
         } else {
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(enabled = hasUrl) { openProfile() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -380,7 +676,8 @@ private fun MemberPostRow(post: MemberPost) {
                     text = post.author,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.clickable(enabled = hasUrl) { openProfile() }
                 )
                 if (!post.date.isNullOrBlank()) {
                     Spacer(Modifier.width(8.dp))

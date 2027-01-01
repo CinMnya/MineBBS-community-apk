@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
@@ -104,24 +105,18 @@ fun AccountsScreen(
     }
 
     removing?.let { acc ->
-        AlertDialog(
+        AppConfirmDialog(
             onDismissRequest = { removing = null },
-            title = { Text("移除账号") },
-            text = {
-                Text(
-                    if (acc.id == currentId) "移除后当前账号会退出登录，本机不再保存它的登录信息。"
-                    else "本机将不再保存「${acc.name}」的登录信息。"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val target = acc
-                    removing = null
-                    remove(target)
-                }) { Text("移除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { removing = null }) { Text("取消") }
+            title = "移除账号",
+            message = if (acc.id == currentId) "移除后当前账号会退出登录，本机不再保存它的登录信息。"
+            else "本机将不再保存「${acc.name}」的登录信息。",
+            confirmText = "移除",
+            cancelText = "取消",
+            destructive = true,
+            onConfirm = {
+                val target = acc
+                removing = null
+                remove(target)
             }
         )
     }
@@ -144,83 +139,91 @@ fun AccountsScreen(
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)
                     )
                 }
-            }
-            items(accounts, key = { it.id }) { acc ->
-                val active = loggedIn && acc.id == currentId
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .clickable(enabled = busyId == null) { switchTo(acc) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!acc.avatar.isNullOrBlank()) {
-                        AsyncImage(
-                            model = acc.avatar,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Filled.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = acc.name,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (active) {
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "当前",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+            } else {
+                item(key = "accounts-card") {
+                    CardGroup(Modifier.padding(top = 8.dp)) {
+                        accounts.forEachIndexed { idx, acc ->
+                            if (idx > 0) RowDivider(horizontalPadding = 16.dp)
+                            val active = loggedIn && acc.id == currentId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = busyId == null) { switchTo(acc) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!acc.avatar.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = acc.avatar,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Person,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = acc.name,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (active) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "当前",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                                    .padding(horizontal = 7.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    if (!active) {
+                                        Text(
+                                            text = "点击切换",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (busyId == acc.id) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    TextButton(onClick = { removing = acc }) { Text("移除", fontSize = 12.5.sp) }
+                                }
                             }
                         }
-                        if (!active) {
-                            Text(
-                                text = "点击切换",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                    }
-                    if (busyId == acc.id) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        TextButton(onClick = { removing = acc }) { Text("移除", fontSize = 12.5.sp) }
                     }
                 }
-                RowDivider()
             }
             item(key = "actions") {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {

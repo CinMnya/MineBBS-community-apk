@@ -848,15 +848,45 @@ object MineBbs {
 object DataRepo {
     private var homeCache: HomeData? = null
     private var accountCache: AccountInfo? = null
+    private var resourcesCache: ResourceListData? = null
+    private var alertsCache: List<AlertItem>? = null
+    private var conversationsCache: List<ConversationItem>? = null
+    private val memberCache = mutableMapOf<String, MemberData>()
+    private val forumCache = mutableMapOf<String, ForumData>()
+    private val threadCache = mutableMapOf<String, ThreadData>()
+    private val resourceCache = mutableMapOf<String, ResourceData>()
     private var modSubPageCache: Pair<String, ModeratorSubPageData>? = null
 
     fun clear() {
         homeCache = null
         accountCache = null
+        resourcesCache = null
+        alertsCache = null
+        conversationsCache = null
+        memberCache.clear()
+        forumCache.clear()
+        threadCache.clear()
+        resourceCache.clear()
         modSubPageCache = null
     }
 
+    fun cachedHome(): HomeData? = homeCache
+
     fun cachedAccount(): AccountInfo? = accountCache
+
+    fun cachedResources(): ResourceListData? = resourcesCache
+
+    fun cachedAlerts(): List<AlertItem>? = alertsCache
+
+    fun cachedConversations(): List<ConversationItem>? = conversationsCache
+
+    fun cachedMember(url: String): MemberData? = memberCache[url.trimEnd('/')]
+
+    fun cachedForum(url: String): ForumData? = forumCache[url.trimEnd('/')]
+
+    fun cachedThread(url: String): ThreadData? = threadCache[url.trimEnd('/')]
+
+    fun cachedResource(url: String): ResourceData? = resourceCache[url.trimEnd('/')]
 
     fun cacheModSubPage(url: String, data: ModeratorSubPageData) {
         modSubPageCache = url to data
@@ -873,20 +903,30 @@ object DataRepo {
     }
 
     suspend fun forum(url: String): ForumData = withContext(Dispatchers.IO) {
-        ForumParser.parseForum(MineBbs.get(url))
+        val data = ForumParser.parseForum(MineBbs.get(url))
+        forumCache[url.trimEnd('/')] = data
+        data
     }
 
     suspend fun thread(url: String): ThreadData = withContext(Dispatchers.IO) {
-        ForumParser.parseThread(MineBbs.get(url))
+        val data = ForumParser.parseThread(MineBbs.get(url))
+        threadCache[url.trimEnd('/')] = data
+        data
     }
 
     suspend fun resources(url: String = "${MineBbs.BASE}/resources/"): ResourceListData =
         withContext(Dispatchers.IO) {
-            ForumParser.parseResourceList(MineBbs.get(url))
+            val data = ForumParser.parseResourceList(MineBbs.get(url))
+            if (url.trimEnd('/') == "${MineBbs.BASE}/resources") {
+                resourcesCache = data
+            }
+            data
         }
 
     suspend fun resource(url: String): ResourceData = withContext(Dispatchers.IO) {
-        ForumParser.parseResource(MineBbs.get(url))
+        val data = ForumParser.parseResource(MineBbs.get(url))
+        resourceCache[url.trimEnd('/')] = data
+        data
     }
 
     suspend fun loginForm(): LoginForm = withContext(Dispatchers.IO) {
@@ -924,11 +964,15 @@ object DataRepo {
     }
 
     suspend fun alerts(): List<AlertItem> = withContext(Dispatchers.IO) {
-        ForumParser.parseAlerts(MineBbs.get("${MineBbs.BASE}/account/alerts"))
+        val list = ForumParser.parseAlerts(MineBbs.get("${MineBbs.BASE}/account/alerts"))
+        alertsCache = list
+        list
     }
 
     suspend fun conversations(): List<ConversationItem> = withContext(Dispatchers.IO) {
-        ForumParser.parseConversations(MineBbs.get("${MineBbs.BASE}/direct-messages/"))
+        val list = ForumParser.parseConversations(MineBbs.get("${MineBbs.BASE}/direct-messages/"))
+        conversationsCache = list
+        list
     }
 
     suspend fun conversation(url: String): ConversationData = withContext(Dispatchers.IO) {
@@ -967,8 +1011,11 @@ object DataRepo {
 
     suspend fun member(url: String): MemberData = withContext(Dispatchers.IO) {
         val html = MineBbs.get(url)
-        val data = ForumParser.parseMember(html)
-        if (data.url.isBlank()) data.copy(url = url) else data
+        val parsed = ForumParser.parseMember(html)
+        val data = if (parsed.url.isBlank()) parsed.copy(url = url) else parsed
+        memberCache[url.trimEnd('/')] = data
+        if (data.url.isNotBlank()) memberCache[data.url.trimEnd('/')] = data
+        data
     }
 
     suspend fun replyConversation(pageUrl: String, form: ReplyForm, text: String, markdown: Boolean = true): FormResult =

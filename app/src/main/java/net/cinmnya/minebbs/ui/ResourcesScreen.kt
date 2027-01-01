@@ -21,13 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,24 +78,36 @@ private fun ResourceListPage(
     url: String,
     onOpenUrl: (String) -> Unit,
     onOpenWeb: (String, String) -> Unit,
-    showChrome: Boolean
+    showChrome: Boolean,
+    reselectTick: Int = 0
 ) {
-    var items by remember { mutableStateOf<List<ResourceSummary>>(emptyList()) }
-    var data by remember { mutableStateOf<ResourceListData?>(null) }
-    var nextUrl by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val initialData = remember(url, showChrome) { if (showChrome) DataRepo.cachedResources() else null }
+    var items by remember { mutableStateOf<List<ResourceSummary>>(initialData?.items.orEmpty()) }
+    var data by remember { mutableStateOf<ResourceListData?>(initialData) }
+    var nextUrl by remember { mutableStateOf<String?>(initialData?.nextPageUrl) }
+    var loading by remember { mutableStateOf(initialData == null) }
+    var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showCategories by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
     val gate = AuthGate.finished.value
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(reselectTick) {
+        if (reselectTick > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LaunchedEffect(reloadTick, gate) {
-        loading = true
+        if (items.isEmpty()) {
+            loading = true
+        }
         error = null
-        items = emptyList()
-        nextUrl = null
+        loadMoreError = null
         try {
             val d = DataRepo.resources(url)
             data = d
@@ -103,17 +115,19 @@ private fun ResourceListPage(
             nextUrl = d.nextPageUrl
         } catch (e: ChallengeRequired) {
             AuthGate.open(e.url)
-            error = "需要完成安全验证"
+            if (items.isEmpty()) error = "需要完成安全验证"
         } catch (e: Exception) {
-            error = e.message?.takeIf { it.isNotBlank() } ?: "加载失败"
+            if (items.isEmpty()) error = friendlyError(e)
         }
         loading = false
+        refreshing = false
     }
 
     fun loadMore() {
         val next = nextUrl ?: return
         if (loadingMore) return
         loadingMore = true
+        loadMoreError = null
         scope.launch {
             try {
                 val d = DataRepo.resources(next)
@@ -121,145 +135,178 @@ private fun ResourceListPage(
                 nextUrl = d.nextPageUrl
             } catch (e: ChallengeRequired) {
                 AuthGate.open(e.url)
+                loadMoreError = "需要完成安全验证"
             } catch (e: Exception) {
-                error = e.message ?: "加载下一页失败"
+                loadMoreError = friendlyError(e)
             }
             loadingMore = false
         }
     }
 
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = listState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= total - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore, nextUrl, loadingMore, loadMoreError) {
+        if (shouldLoadMore && nextUrl != null && !loadingMore && loadMoreError == null) {
+            loadMore()
+        }
+    }
+
     when {
-        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-        error != null && items.isEmpty() -> Box(
-            Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(error ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.size(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { reloadTick++ }) { Text("重试") }
-                    TextButton(onClick = { AuthGate.open() }) { Text("去验证") }
-                }
-            }
-        }
+        loading -> ListCardSkeleton(6)
+        error != null && items.isEmpty() -> EmptyStateView(
+            title = "加载失败",
+            subtitle = error,
+            actionText = "重试",
+            onAction = { reloadTick++ },
+            secondaryActionText = "去验证",
+            onSecondaryAction = { AuthGate.open() },
+            isError = true
+        )
         else -> {
             val d = data
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp)
+            AppPullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    reloadTick++
+                },
+                modifier = Modifier.fillMaxSize()
             ) {
-                if (showChrome && d != null && d.featured.isNotEmpty()) {
-                    item(key = "featured-title") { SectionTitle("推荐资源") }
-                    item(key = "featured-row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            itemsIndexed(d.featured, key = { i, f -> "$i|${f.url}" }) { _, f ->
-                                FeaturedResourceCard(f, onOpenUrl)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    if (showChrome && d != null && d.featured.isNotEmpty()) {
+                        item(key = "featured-title") { SectionTitle("推荐资源") }
+                        item(key = "featured-row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(d.featured, key = { i, f -> "$i|${f.url}" }) { _, f ->
+                                    FeaturedResourceCard(f, onOpenUrl)
+                                }
                             }
                         }
                     }
-                }
-                if (showChrome && d != null && d.categories.isNotEmpty()) {
-                    item(key = "toolbar") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = { showCategories = true },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    if (showChrome && d != null && d.categories.isNotEmpty()) {
+                        item(key = "toolbar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("分类", fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = { showCategories = true },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("分类", fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    text = "已加载 ${items.size} 个资源",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
+                        ResourceRow(r, onOpenUrl)
+                    }
+                    item(key = "more") {
+                        if (nextUrl != null) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (loadingMore) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LoadingDots(dotSize = 4.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            "正在加载更多…",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                } else if (loadMoreError != null) {
+                                    TextButton(onClick = { loadMore() }) { Text("加载失败，点击重试") }
+                                } else {
+                                    TextButton(onClick = { loadMore() }) { Text("加载下一页") }
+                                }
+                            }
+                        } else {
                             Text(
-                                text = "共 ${d.items.size} 个资源",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "已经到底啦",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                         }
-                    }
-                }
-                itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
-                    ResourceRow(r, onOpenUrl)
-                }
-                item(key = "more") {
-                    if (nextUrl != null) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (loadingMore) {
-                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                            } else {
-                                TextButton(onClick = { loadMore() }) { Text("加载下一页") }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "没有更多了",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 14.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
                     }
                 }
             }
 
             if (showCategories && d != null) {
-                AlertDialog(
+                AppDialog(
                     onDismissRequest = { showCategories = false },
-                    title = { Text("资源分类") },
-                    text = {
-                        LazyColumn(Modifier.heightIn(max = 460.dp)) {
-                            itemsIndexed(d.categories, key = { i, c -> "$i|${c.url}" }) { _, c ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            showCategories = false
-                                            onOpenUrl(c.url)
-                                        }
-                                        .padding(start = (c.depth * 14).dp, top = 9.dp, bottom = 9.dp, end = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (c.depth == 0) c.title else "· ${c.title}",
-                                        fontSize = if (c.depth == 0) 14.sp else 13.sp,
-                                        fontWeight = if (c.depth == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (!c.count.isNullOrBlank()) {
-                                        Text(
-                                            text = c.count,
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                    title = "资源分类",
+                    actions = listOf(
+                        DialogAction("关闭", DialogBtnStyle.Secondary) { showCategories = false }
+                    )
+                ) {
+                    LazyColumn(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                    ) {
+                        itemsIndexed(d.categories, key = { i, c -> "$i|${c.url}" }) { _, c ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showCategories = false
+                                        onOpenUrl(c.url)
                                     }
+                                    .padding(start = (c.depth * 14).dp + 4.dp, top = 9.dp, bottom = 9.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (c.depth == 0) c.title else "· ${c.title}",
+                                    fontSize = if (c.depth == 0) 14.sp else 13.sp,
+                                    fontWeight = if (c.depth == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!c.count.isNullOrBlank()) {
+                                    Text(
+                                        text = c.count,
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showCategories = false }) { Text("关闭") }
                     }
-                )
+                }
             }
         }
     }
@@ -268,9 +315,9 @@ private fun ResourceListPage(
 @Composable
 fun ResourcesTabScreen(
     onOpenUrl: (String) -> Unit,
-    onOpenWeb: (String, String) -> Unit = { _, _ -> }
+    onOpenWeb: (String, String) -> Unit = { _, _ -> },
+    reselectTick: Int = 0
 ) {
-    var refreshToken by remember { mutableIntStateOf(0) }
     Column(
         Modifier
             .fillMaxSize()
@@ -282,21 +329,19 @@ fun ResourcesTabScreen(
                 IconButton(onClick = { onOpenUrl("${MineBbs.BASE}/resources/add") }) {
                     Icon(Icons.Filled.Add, contentDescription = "发布资源")
                 }
-                RefreshAction { refreshToken++ }
             }
         )
-        androidx.compose.runtime.key(refreshToken) {
-            ResourceListPage(
-                url = "${MineBbs.BASE}/resources/",
-                onOpenUrl = onOpenUrl,
-                onOpenWeb = onOpenWeb,
-                showChrome = true
-            )
-        }
+        ResourceListPage(
+            url = "${MineBbs.BASE}/resources/",
+            onOpenUrl = onOpenUrl,
+            onOpenWeb = onOpenWeb,
+            showChrome = true,
+            reselectTick = reselectTick
+        )
     }
 }
 
-/** 资源分类页：分类下的资源列表，原生显示，支持原生翻页。 */
+/** 资源分类页：分类下的资源列表，原生显示，支持下拉刷新与触底自动翻页。 */
 @Composable
 fun ResourceCategoryScreen(
     url: String,
@@ -310,16 +355,18 @@ fun ResourceCategoryScreen(
     var items by remember { mutableStateOf<List<ResourceSummary>>(emptyList()) }
     var nextUrl by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
     val gate = AuthGate.finished.value
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(url, refreshToken, gate) {
-        loading = true
+        if (items.isEmpty()) loading = true
         error = null
-        items = emptyList()
-        nextUrl = null
+        loadMoreError = null
         try {
             val d = DataRepo.resources(url)
             title = d.title.takeIf { it.isNotBlank() && it != "资源" } ?: fallbackTitle
@@ -327,17 +374,19 @@ fun ResourceCategoryScreen(
             nextUrl = d.nextPageUrl
         } catch (e: ChallengeRequired) {
             AuthGate.open(e.url)
-            error = "需要完成安全验证"
+            if (items.isEmpty()) error = "需要完成安全验证"
         } catch (e: Exception) {
-            error = e.message?.takeIf { it.isNotBlank() } ?: "加载失败"
+            if (items.isEmpty()) error = friendlyError(e)
         }
         loading = false
+        refreshing = false
     }
 
     fun loadMore() {
         val next = nextUrl ?: return
         if (loadingMore) return
         loadingMore = true
+        loadMoreError = null
         scope.launch {
             try {
                 val d = DataRepo.resources(next)
@@ -345,10 +394,24 @@ fun ResourceCategoryScreen(
                 nextUrl = d.nextPageUrl
             } catch (e: ChallengeRequired) {
                 AuthGate.open(e.url)
+                loadMoreError = "需要完成安全验证"
             } catch (e: Exception) {
-                error = e.message ?: "加载下一页失败"
+                loadMoreError = friendlyError(e)
             }
             loadingMore = false
+        }
+    }
+
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = listState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= total - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore, nextUrl, loadingMore, loadMoreError) {
+        if (shouldLoadMore && nextUrl != null && !loadingMore && loadMoreError == null) {
+            loadMore()
         }
     }
 
@@ -364,54 +427,72 @@ fun ResourceCategoryScreen(
             actions = { RefreshAction { refreshToken++ } }
         )
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null && items.isEmpty() -> Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
+            loading -> ListCardSkeleton(6)
+            error != null && items.isEmpty() -> EmptyStateView(
+                title = "加载失败",
+                subtitle = error,
+                actionText = "重试",
+                onAction = { refreshToken++ },
+                secondaryActionText = "用网页查看",
+                onSecondaryAction = { onOpenWeb(url, title.ifBlank { "资源" }) },
+                isError = true
+            )
+            else -> AppPullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    refreshToken++
+                },
+                modifier = Modifier.fillMaxSize()
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.size(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { refreshToken++ }) { Text("重试") }
-                        TextButton(onClick = { onOpenWeb(url, title.ifBlank { "资源" }) }) { Text("用网页") }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
+                        ResourceRow(r, onOpenUrl)
                     }
-                }
-            }
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                itemsIndexed(items, key = { i, r -> "$i|${r.url}|${r.title}" }) { _, r ->
-                    ResourceRow(r, onOpenUrl)
-                }
-                item(key = "more") {
-                    when {
-                        nextUrl != null -> Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (loadingMore) {
-                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                            } else {
-                                TextButton(onClick = { loadMore() }) { Text("加载下一页") }
+                    item(key = "more") {
+                        when {
+                            nextUrl != null -> Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (loadingMore) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LoadingDots(dotSize = 4.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            "正在加载更多…",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                } else if (loadMoreError != null) {
+                                    TextButton(onClick = { loadMore() }) { Text("加载失败，点击重试") }
+                                } else {
+                                    TextButton(onClick = { loadMore() }) { Text("加载下一页") }
+                                }
                             }
+                            items.isEmpty() -> EmptyStateView(
+                                title = "暂无资源",
+                                subtitle = "这个分类下目前还没有资源"
+                            )
+                            else -> Text(
+                                text = "已经到底啦",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
                         }
-                        items.isEmpty() -> Text(
-                            text = "这个分类下暂时没有资源",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 30.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
                     }
                 }
             }
@@ -603,7 +684,9 @@ fun ResourceScreen(
     onOpenWeb: (String, String) -> Unit
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, _) = rememberLoad(url, refreshToken) { DataRepo.resource(url) }
+    val (state, _) = rememberLoad(url, refreshToken, initial = DataRepo.cachedResource(url)) {
+        DataRepo.resource(url)
+    }
     val dark = useDarkTheme()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -705,7 +788,11 @@ fun ResourceScreen(
             .navigationBarsPadding()
     ) {
         TopBar(title = "资源", onBack = onBack, actions = { RefreshAction { refreshToken++ } })
-        StateHost(state, onRetry = { refreshToken++ }) { r ->
+        StateHost(
+            state = state,
+            onRetry = { refreshToken++ },
+            loadingContent = { ArticleDetailSkeleton() }
+        ) { r ->
             Column(Modifier.fillMaxSize()) {
                 HtmlPage(
                     html = buildResourcePage(r, dark),
@@ -760,109 +847,94 @@ private fun ResourceDownloadDialog(
         is ResourceDownloadUiState.Running -> {
             val p = state.progress
             val fraction = if (p.total > 0) (p.downloaded.toFloat() / p.total).coerceIn(0f, 1f) else null
-            AlertDialog(
+            AppDialog(
                 onDismissRequest = {},
-                shape = RoundedCornerShape(18.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = { Text("正在下载", fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(
-                            text = p.fileName?.takeIf { it.isNotBlank() } ?: "正在连接下载服务器…",
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        if (fraction != null) {
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "${formatBytes(p.downloaded)} / ${formatBytes(p.total)}（${(fraction * 100).toInt()}%）",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            if (p.downloaded > 0) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "已下载 ${formatBytes(p.downloaded)}",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = onCancel) { Text("取消") }
-                }
-            )
-        }
-        is ResourceDownloadUiState.Done -> {
-            val saved = state.saved
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                shape = RoundedCornerShape(18.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = { Text("下载完成", fontWeight = FontWeight.Bold) },
-                text = {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(
-                            text = saved.fileName,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
+                title = "正在下载",
+                dismissOnClickOutside = false,
+                actions = listOf(
+                    DialogAction("取消", DialogBtnStyle.Secondary, onClick = onCancel)
+                )
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = p.fileName?.takeIf { it.isNotBlank() } ?: "正在连接下载服务器…",
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "大小：${formatBytes(saved.sizeBytes)}\n位置：${saved.locationLabel}",
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
+                            text = "${formatBytes(p.downloaded)} / ${formatBytes(p.total)}（${(fraction * 100).toInt()}%）",
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        if (p.downloaded > 0) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "已下载 ${formatBytes(p.downloaded)}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                },
-                confirmButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onShareFile(saved) }) { Text("分享") }
-                        TextButton(onClick = { onOpenFile(saved) }) { Text("打开文件") }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismiss) { Text("关闭") }
                 }
-            )
+            }
         }
-        is ResourceDownloadUiState.Failed -> {
-            AlertDialog(
+        is ResourceDownloadUiState.Done -> {
+            val saved = state.saved
+            AppDialog(
                 onDismissRequest = onDismiss,
-                shape = RoundedCornerShape(18.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = { Text("下载提示", fontWeight = FontWeight.Bold) },
-                text = {
+                title = "下载完成",
+                actions = listOf(
+                    DialogAction("打开文件", DialogBtnStyle.Primary) { onOpenFile(saved) },
+                    DialogAction("分享", DialogBtnStyle.Secondary) { onShareFile(saved) },
+                    DialogAction("关闭", DialogBtnStyle.Secondary, onClick = onDismiss)
+                )
+            ) {
+                Column(Modifier.fillMaxWidth()) {
                     Text(
-                        text = state.message,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
+                        text = saved.fileName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "大小：${formatBytes(saved.sizeBytes)}\n位置：${saved.locationLabel}",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                confirmButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onOpenWeb(state.webUrl) }) { Text("用网页打开") }
-                        TextButton(onClick = onRetry) { Text("重试") }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismiss) { Text("关闭") }
                 }
-            )
+            }
+        }
+        is ResourceDownloadUiState.Failed -> {
+            AppDialog(
+                onDismissRequest = onDismiss,
+                title = "下载提示",
+                actions = listOf(
+                    DialogAction("重试", DialogBtnStyle.Primary, onClick = onRetry),
+                    DialogAction("用网页", DialogBtnStyle.Secondary) { onOpenWeb(state.webUrl) },
+                    DialogAction("关闭", DialogBtnStyle.Secondary, onClick = onDismiss)
+                )
+            ) {
+                Text(
+                    text = state.message,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

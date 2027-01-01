@@ -407,7 +407,8 @@ object ForumParser {
                 replies = stats["回复"],
                 views = stats["查看"],
                 sticky = item.hasClass("structItem--sticky") || item.selectFirst(".structItem-status--sticky") != null,
-                avatar = abs(item.selectFirst(".structItem-cell--icon img")?.attr("src"), BASE)
+                avatar = abs(item.selectFirst(".structItem-cell--icon img")?.attr("src"), BASE),
+                deleted = item.hasClass("is-deleted") || item.selectFirst(".structItem-status--deleted") != null
             )
         }
 
@@ -422,6 +423,15 @@ object ForumParser {
     }
 
     // ------------------------------------------------------------------ 帖子
+
+    private fun extractAuthorUrl(el: Element): String? {
+        val href = el.selectFirst(".message-name a.username[href]")?.attr("href")
+            ?: el.selectFirst(".message-cell--user .message-avatar a[href*='/members/']")?.attr("href")
+            ?: el.selectFirst(".message-attribution a.username[href]")?.attr("href")
+            ?: el.selectFirst("a.username[href*='/members/']")?.attr("href")
+            ?: el.selectFirst(".message-avatar a[href*='/members/']")?.attr("href")
+        return href?.takeIf { it.isNotBlank() }?.let { abs(it, BASE) }
+    }
 
     fun parseThread(html: String): ThreadData {
         val doc = Jsoup.parse(html, BASE)
@@ -463,6 +473,9 @@ object ForumParser {
                     isOverlay = a.attr("data-xf-click") == "overlay"
                 )
             }.distinctBy { it.url }
+            val postDeletedNotice = item.selectFirst(".messageNotice--deleted")
+                ?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+                ?: if (item.hasClass("is-deleted")) "此楼层已被删除" else null
             Post(
                 id = item.attr("data-content").ifBlank { item.id() },
                 author = cleanText(author),
@@ -473,7 +486,9 @@ object ForumParser {
                 bodyHtml = cleanBody(wrapper, BASE) + attachmentListHtml(item),
                 reactions = reactions,
                 isStarter = item.hasClass("message-threadStarterPost"),
-                modActions = postModActions
+                modActions = postModActions,
+                authorUrl = extractAuthorUrl(item),
+                deletedNotice = postDeletedNotice
             )
         }
         if (posts.isEmpty()) {
@@ -485,6 +500,23 @@ object ForumParser {
         val xfToken = doc.selectFirst("input[name=_xfToken]")?.attr("value")
             ?: doc.selectFirst("html")?.attr("data-csrf")
             ?: ""
+        val deletedNotice = doc.selectFirst(".blockStatus-message--deleted")
+            ?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+        val prevPageUrl = doc.selectFirst("a.pageNav-jump--prev")?.attr("href")?.let { abs(it, BASE) }
+        val nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) }
+        val pageNums = doc.select(".pageNav-main .pageNav-page a").mapNotNull { cleanText(it.text()).toIntOrNull() }
+        val currentPageEl = doc.selectFirst(".pageNav-main .pageNav-page--current a")?.text()?.let { cleanText(it).toIntOrNull() }
+        val simplePage = doc.selectFirst(".pageNavSimple-el--current")?.text()?.let { cleanText(it) }
+        val simpleMatch = simplePage?.let { Regex("""(\d+)\s*/\s*(\d+)""").find(it) }
+        val currentPage = currentPageEl
+            ?: simpleMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: 1
+        val totalPages = maxOf(
+            pageNums.maxOrNull() ?: 1,
+            simpleMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1,
+            currentPage,
+            if (nextPageUrl != null) currentPage + 1 else 1
+        )
         return ThreadData(
             id = id,
             title = title.ifEmpty { cleanText(doc.title()) },
@@ -492,9 +524,15 @@ object ForumParser {
             author = starter.author,
             date = starter.date,
             posts = posts,
-            nextPageUrl = doc.selectFirst("a.pageNav-jump--next")?.attr("href")?.let { abs(it, BASE) },
+            nextPageUrl = nextPageUrl,
             modActions = threadModActions,
-            xfToken = xfToken
+            xfToken = xfToken,
+            authorUrl = starter.authorUrl,
+            authorAvatar = starter.avatar,
+            deletedNotice = deletedNotice,
+            prevPageUrl = prevPageUrl,
+            currentPage = currentPage,
+            totalPages = totalPages
         )
     }
 
@@ -619,7 +657,25 @@ object ForumParser {
         val title = titleWithout(titleEl, BASE, ".label", ".label-append", ".u-muted")
         val icon = abs(header?.selectFirst(".contentRow-figure img, .avatar img")?.attr("src"), BASE)
         val desc = header?.selectFirst(".p-description")
-        val author = desc?.selectFirst(".username")?.text()?.let { cleanText(it) }
+        val authorLink = desc?.selectFirst("a.username[href]") ?: desc?.selectFirst(".username")
+        val author = authorLink?.text()?.let { cleanText(it) }
+        val authorUrl = authorLink?.attr("href")?.takeIf { it.isNotBlank() }?.let { abs(it, BASE) }
+        val authorUserId = authorLink?.attr("data-user-id")?.takeIf { it.isNotBlank() }
+        val authorAvatar = run {
+            val byId = authorUserId?.let { uid ->
+                doc.selectFirst("a.avatar[data-user-id='$uid'] img[src]")?.attr("src")
+                    ?: doc.selectFirst("img.avatar-u$uid-s[src], img.avatar-u$uid-m[src], img.avatar-u$uid-l[src]")?.attr("src")
+            }
+            val byHref = if (byId.isNullOrBlank() && !authorUrl.isNullOrBlank()) {
+                doc.select("a.avatar[href] img[src]").firstOrNull { img ->
+                    val a = img.parent() ?: return@firstOrNull false
+                    abs(a.attr("href"), BASE)?.trimEnd('/') == authorUrl.trimEnd('/')
+                }?.attr("src")
+            } else {
+                null
+            }
+            abs(byId ?: byHref, BASE)
+        }
         val created = desc?.selectFirst("time")?.text()?.let { cleanText(it) }
         val tags = desc?.select("a.tagItem")?.map { cleanText(it.text()) }
             ?.filter { it.isNotEmpty() }?.distinct().orEmpty()
@@ -650,7 +706,9 @@ object ForumParser {
             bodyHtml = bodyHtml,
             downloadUrl = downloadA?.attr("href")?.let { abs(it, BASE) },
             downloadLabel = downloadA?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() },
-            discussUrl = discussA?.attr("href")?.let { abs(it, BASE) }
+            discussUrl = discussA?.attr("href")?.let { abs(it, BASE) },
+            authorUrl = authorUrl,
+            authorAvatar = authorAvatar
         )
     }
 
@@ -1354,7 +1412,8 @@ object ForumParser {
                 userTitle = item.selectFirst(".userTitle")?.text()?.let { cleanText(it) }?.takeIf { it.isNotEmpty() },
                 date = item.selectFirst(".message-attribution time")?.text()?.let { cleanText(it) },
                 bodyHtml = cleanBody(wrapper, BASE) + attachmentListHtml(item),
-                isMine = me.isNotEmpty() && author == me
+                isMine = me.isNotEmpty() && author == me,
+                authorUrl = extractAuthorUrl(item)
             )
         }
         val participants = doc.select("dl.pairs").firstOrNull {
@@ -1400,7 +1459,8 @@ object ForumParser {
                 author = author.ifEmpty { "用户" },
                 avatar = abs(art.selectFirst(".message-avatar img")?.attr("src"), BASE),
                 date = art.selectFirst("time")?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() },
-                body = body
+                body = body,
+                authorUrl = extractAuthorUrl(art)
             )
         }
         val banners = header.select(".memberHeader-banners .userBanner")
@@ -1429,6 +1489,28 @@ object ForumParser {
             if (label.isEmpty()) null else MemberTab(label = label, url = href)
         }
         val messageUrl = abs(header.selectFirst(".memberHeader-buttons a[href*='/direct-messages/add']")?.attr("href"), BASE)
+        val followA = header.selectFirst(".memberHeader-buttons a[href*='/follow']")
+        val followUrl = abs(followA?.attr("href"), BASE)
+        val followLabel = followA?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+        val isFollowing = followLabel?.contains("取消") == true
+        val ignoreA = header.selectFirst(".memberHeader-buttons a[href*='/ignore']")
+        val ignoreUrl = abs(ignoreA?.attr("href"), BASE)
+        val ignoreLabel = ignoreA?.let { cleanText(it.text()) }?.takeIf { it.isNotEmpty() }
+        val isIgnoring = ignoreLabel?.contains("取消") == true
+        val xfToken = doc.selectFirst("input[name=_xfToken]")?.attr("value")
+            ?: doc.selectFirst("html")?.attr("data-csrf")
+            ?: ""
+        val musicSource = doc.selectFirst("[data-widget-key=dbtech_shop_profilemusic] audio source[src], [data-widget-definition=dbtech_shop_profilemusic] audio source[src], [data-widget-key=dbtech_shop_profilemusic] audio[src], .p-body-pageContent audio source[src], .p-body-pageContent audio[src]")
+        val musicUrl = musicSource?.attr("src")?.takeIf { it.isNotBlank() }?.let { abs(it, BASE) }
+        val musicTitle = musicUrl?.let { raw ->
+            val file = raw.substringBefore('?').substringAfterLast('/')
+            val decoded = runCatching { java.net.URLDecoder.decode(file, "UTF-8") }.getOrDefault(file)
+            decoded
+                .substringBeforeLast('.')
+                .replace(Regex("""^\d{8,}[-_]"""), "")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        }
         val canonical = abs(doc.selectFirst("link[rel=canonical]")?.attr("href"), BASE)
             ?: abs(doc.selectFirst(".memberHeader-name a[href^='/members/']")?.attr("href"), BASE) ?: ""
         return MemberData(
@@ -1445,7 +1527,16 @@ object ForumParser {
             messageUrl = messageUrl,
             url = canonical,
             bannerUrl = bannerUrl,
-            profilePosts = profilePosts
+            profilePosts = profilePosts,
+            followUrl = followUrl,
+            followLabel = followLabel,
+            isFollowing = isFollowing,
+            ignoreUrl = ignoreUrl,
+            ignoreLabel = ignoreLabel,
+            isIgnoring = isIgnoring,
+            xfToken = xfToken,
+            musicUrl = musicUrl,
+            musicTitle = musicTitle
         )
     }
 
@@ -1610,6 +1701,13 @@ object ForumParser {
         content.select("p, blockquote, .memberAbout, .bbWrapper").forEach { el ->
             val text = cleanText(el.text())
             if (text.length in 2..600 && text !in paragraphs) paragraphs.add(text)
+        }
+        // 空状态提示（如背包页的 `.block-body.block-row`「没有要显示的项目」）
+        if (items.isEmpty() && pairs.isEmpty() && paragraphs.isEmpty()) {
+            content.select(".block-body.block-row, .blockMessage, .block-row").forEach { el ->
+                val text = cleanText(el.text())
+                if (text.length in 2..600 && text !in paragraphs) paragraphs.add(text)
+            }
         }
 
         // 兜底：一些插件页面结构比较特殊，至少把正文里的链接整理成列表

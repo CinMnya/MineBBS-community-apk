@@ -91,16 +91,18 @@ fun ModeratorPanelScreen(
                 RefreshAction { refreshToken++ }
             }
         )
-        StateHost(state, onRetry = { refreshToken++ }) { data ->
+        StateHost(
+            state = state,
+            onRetry = { refreshToken++ },
+            loadingContent = { ModeratorPanelSkeleton() }
+        ) { data ->
             Column(Modifier.fillMaxSize()) {
                 if (data.navGroups.isNotEmpty()) {
-                    TabRow(
-                        selectedTabIndex = tab,
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("仪表盘") })
-                        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("工具与日志") })
-                    }
+                    SegmentedTabs(
+                        tabs = listOf("仪表盘", "工具与日志"),
+                        selectedIndex = tab,
+                        onSelect = { tab = it }
+                    )
                 }
                 if (tab == 0) {
                     ModeratorDashboard(data, onOpenUrl)
@@ -877,9 +879,7 @@ fun ModeratorUserSearchScreen(
             }
         )
         when (val fs = formState) {
-            is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            is LoadState.Loading -> FormSkeleton()
             is LoadState.Error -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(fs.message, color = MaterialTheme.colorScheme.onSurfaceVariant)

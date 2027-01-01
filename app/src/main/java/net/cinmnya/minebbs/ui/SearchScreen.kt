@@ -1,10 +1,13 @@
 package net.cinmnya.minebbs.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -23,17 +28,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,14 +46,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import net.cinmnya.minebbs.data.AuthGate
 import net.cinmnya.minebbs.data.ChallengeRequired
 import net.cinmnya.minebbs.data.DataRepo
@@ -82,6 +86,7 @@ class SearchSession {
     var lastGate: Int = -1
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     session: SearchSession = remember { SearchSession() },
@@ -93,9 +98,11 @@ fun SearchScreen(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
-    fun submit() {
-        val q = session.input.trim()
+    fun submit(explicitQuery: String? = null) {
+        val q = (explicitQuery ?: session.input).trim()
         if (q.isEmpty()) return
+        session.input = q
+        AppSettings.addSearchHistory(q)
         keyboard?.hide()
         session.scrollIndex = 0
         session.scrollOffset = 0
@@ -128,13 +135,17 @@ fun SearchScreen(
         } catch (e: HttpError) {
             SearchState.Failed("服务器返回 HTTP ${e.code}", "${MineBbs.BASE}/search/")
         } catch (e: Exception) {
-            SearchState.Failed(e.message?.takeIf { it.isNotBlank() } ?: "搜索失败", "${MineBbs.BASE}/search/")
+            SearchState.Failed(friendlyError(e), "${MineBbs.BASE}/search/")
         }
     }
 
     LaunchedEffect(Unit) {
         if (session.query.isBlank()) {
-            runCatching { focus.requestFocus() }
+            delay(180)
+            runCatching {
+                focus.requestFocus()
+                keyboard?.show()
+            }
         }
     }
 
@@ -157,13 +168,38 @@ fun SearchScreen(
             }
             OutlinedTextField(
                 value = session.input,
-                onValueChange = { session.input = it },
+                onValueChange = {
+                    session.input = it
+                    if (it.isBlank()) {
+                        session.query = ""
+                        session.state = SearchState.Idle
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focus),
                 placeholder = { Text("搜索主题、资源…", fontSize = 14.sp) },
                 singleLine = true,
                 textStyle = TextStyle(fontSize = 15.sp),
+                trailingIcon = if (session.input.isNotEmpty()) {
+                    {
+                        IconButton(onClick = {
+                            session.input = ""
+                            session.query = ""
+                            session.state = SearchState.Idle
+                            runCatching {
+                                focus.requestFocus()
+                                keyboard?.show()
+                            }
+                        }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "清空",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else null,
                 keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit() }),
                 shape = RoundedCornerShape(24.dp)
@@ -172,48 +208,97 @@ fun SearchScreen(
                 Icon(Icons.Filled.Search, contentDescription = "搜索")
             }
         }
-        TabRow(
-            selectedTabIndex = session.segment,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            SEARCH_TYPES.forEachIndexed { i, (_, label) ->
-                Tab(
-                    selected = session.segment == i,
-                    onClick = {
-                        if (session.segment != i) {
-                            session.scrollIndex = 0
-                            session.scrollOffset = 0
-                            session.segment = i
-                        }
-                    },
-                    text = { Text(label) }
-                )
-            }
-        }
-        when (val s = session.state) {
-            SearchState.Idle -> SearchHint("输入关键词，搜索 MineBBS 的主题和资源")
-            SearchState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            is SearchState.Failed -> Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = s.message,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { session.tick++ }) { Text("重试") }
-                    OutlinedButton(onClick = { onOpenWeb(s.webUrl, "搜索") }) { Text("用网页搜索") }
+        SegmentedTabs(
+            tabs = SEARCH_TYPES.map { it.second },
+            selectedIndex = session.segment,
+            onSelect = { i ->
+                if (session.segment != i) {
+                    session.scrollIndex = 0
+                    session.scrollOffset = 0
+                    session.segment = i
                 }
             }
+        )
+        when (val s = session.state) {
+            SearchState.Idle -> {
+                val history = AppSettings.searchHistory
+                if (history.isEmpty()) {
+                    EmptyStateView(
+                        title = "搜索 MineBBS",
+                        subtitle = "输入关键词，查找帖子、服务端插件与游戏模组"
+                    )
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "搜索历史",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { AppSettings.clearSearchHistory() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text("清空", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            history.forEach { term ->
+                                val chipShape = RoundedCornerShape(50)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(chipShape)
+                                        .background(MaterialTheme.colorScheme.surface, chipShape)
+                                        .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, chipShape)
+                                        .clickable { submit(term) }
+                                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = term,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "删除历史",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { AppSettings.removeSearchHistory(term) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SearchState.Loading -> ListCardSkeleton(5)
+            is SearchState.Failed -> EmptyStateView(
+                title = "搜索失败",
+                subtitle = s.message,
+                actionText = "重试",
+                onAction = { session.tick++ },
+                secondaryActionText = "用网页搜索",
+                onSecondaryAction = { onOpenWeb(s.webUrl, "搜索") },
+                isError = true
+            )
             is SearchState.Done -> SearchResultList(s.outcome, session, onOpenUrl, onOpenWeb)
         }
     }
@@ -227,24 +312,14 @@ private fun SearchResultList(
     onOpenWeb: (String, String) -> Unit
 ) {
     if (outcome.items.isEmpty()) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "没有找到相关内容，或搜索结果页结构与预期不同。",
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = {
+        EmptyStateView(
+            title = "未找到相关内容",
+            subtitle = "可以换个关键词试试，或切换到「全部」重新搜索",
+            actionText = "用网页查看",
+            onAction = {
                 onOpenWeb(outcome.resultUrl ?: "${MineBbs.BASE}/search/", "搜索结果")
-            }) { Text("在网页中查看结果") }
-        }
+            }
+        )
         return
     }
     val listState: LazyListState = rememberLazyListState(
@@ -331,23 +406,5 @@ private fun SearchRow(item: SearchItem, onClick: () -> Unit) {
                 modifier = Modifier.padding(top = 5.dp)
             )
         }
-    }
-}
-
-@Composable
-private fun SearchHint(text: String) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(32.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
     }
 }

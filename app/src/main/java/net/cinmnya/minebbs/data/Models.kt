@@ -97,7 +97,8 @@ data class ThreadSummary(
     val replies: String?,
     val views: String?,
     val sticky: Boolean,
-    val avatar: String?
+    val avatar: String?,
+    val deleted: Boolean = false
 )
 
 data class ForumData(
@@ -126,7 +127,9 @@ data class Post(
     val bodyHtml: String,
     val reactions: String?,
     val isStarter: Boolean,
-    val modActions: List<ModAction> = emptyList()
+    val modActions: List<ModAction> = emptyList(),
+    val authorUrl: String? = null,
+    val deletedNotice: String? = null
 )
 
 data class ThreadData(
@@ -138,7 +141,13 @@ data class ThreadData(
     val posts: List<Post>,
     val nextPageUrl: String?,
     val modActions: List<ModAction> = emptyList(),
-    val xfToken: String = ""
+    val xfToken: String = "",
+    val authorUrl: String? = null,
+    val authorAvatar: String? = null,
+    val deletedNotice: String? = null,
+    val prevPageUrl: String? = null,
+    val currentPage: Int = 1,
+    val totalPages: Int = 1
 )
 
 data class ResourceSummary(
@@ -266,7 +275,9 @@ data class ResourceData(
     val bodyHtml: String,
     val downloadUrl: String?,
     val downloadLabel: String?,
-    val discussUrl: String?
+    val discussUrl: String?,
+    val authorUrl: String? = null,
+    val authorAvatar: String? = null
 )
 
 data class LoginLink(
@@ -360,7 +371,8 @@ data class ConversationMessage(
     val userTitle: String?,
     val date: String?,
     val bodyHtml: String,
-    val isMine: Boolean
+    val isMine: Boolean,
+    val authorUrl: String? = null
 )
 
 data class ConversationData(
@@ -387,7 +399,8 @@ data class MemberPost(
     val author: String,
     val avatar: String?,
     val date: String?,
-    val body: String
+    val body: String,
+    val authorUrl: String? = null
 )
 
 data class MemberData(
@@ -404,7 +417,16 @@ data class MemberData(
     val messageUrl: String?,
     val url: String,
     val bannerUrl: String? = null,
-    val profilePosts: List<MemberPost> = emptyList()
+    val profilePosts: List<MemberPost> = emptyList(),
+    val followUrl: String? = null,
+    val followLabel: String? = null,
+    val isFollowing: Boolean = false,
+    val ignoreUrl: String? = null,
+    val ignoreLabel: String? = null,
+    val isIgnoring: Boolean = false,
+    val xfToken: String = "",
+    val musicUrl: String? = null,
+    val musicTitle: String? = null
 )
 
 data class SelectOption(

@@ -136,9 +136,7 @@ fun ReplyScreen(
             }
         )
         when (val s = state) {
-            is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            is LoadState.Loading -> FormSkeleton()
             is LoadState.Error -> Column(
                 Modifier
                     .fillMaxSize()
@@ -394,9 +392,7 @@ fun NewThreadScreen(
             }
         )
         when (val s = state) {
-            is LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            is LoadState.Loading -> FormSkeleton()
             is LoadState.Error -> Column(
                 Modifier
                     .fillMaxSize()

@@ -127,187 +127,182 @@ fun UpdateDialog(
         }
     }
 
-    AlertDialog(
+    val dialogTitle = when {
+        hasNew -> "发现新版本 v${result.version.orEmpty()}"
+        result.ok -> "已是最新版本"
+        else -> "检查更新失败"
+    }
+    val dialogActions = when {
+        !result.ok || !hasNew -> listOf(
+            DialogAction("知道了", DialogBtnStyle.Primary, onClick = onDismiss)
+        )
+        phase is UpdatePhase.Info -> buildList {
+            add(DialogAction("更新", DialogBtnStyle.Primary) { startDownload() })
+            if (!pageLink.isNullOrBlank()) {
+                add(DialogAction("下载页", DialogBtnStyle.Secondary) {
+                    onDismiss()
+                    openPage()
+                })
+            }
+            add(DialogAction("取消", DialogBtnStyle.Secondary, onClick = onDismiss))
+        }
+        phase is UpdatePhase.Downloading -> listOf(
+            DialogAction("取消下载", DialogBtnStyle.Secondary) {
+                job?.cancel()
+                job = null
+                phase = UpdatePhase.Info
+            }
+        )
+        phase is UpdatePhase.Ready -> listOf(
+            DialogAction(
+                text = if (canInstallUnknownApps(context)) "安装" else "去允许",
+                style = DialogBtnStyle.Primary
+            ) {
+                val ready = phase as UpdatePhase.Ready
+                if (canInstallUnknownApps(context)) {
+                    waitingPermission = false
+                    if (!launchInstaller(context, ready.file)) {
+                        phase = UpdatePhase.Failed(
+                            "安装包已下载，但没能打开系统安装器。可以到下载页手动下载安装。",
+                            fileReady = true
+                        )
+                    }
+                } else {
+                    waitingPermission = true
+                    openUnknownSourcesSettings(context)
+                }
+            },
+            DialogAction("稍后", DialogBtnStyle.Secondary) {
+                job?.cancel()
+                onDismiss()
+            }
+        )
+        phase is UpdatePhase.Failed -> {
+            val failed = phase as UpdatePhase.Failed
+            if (failed.fileReady) {
+                listOf(
+                    DialogAction("打开下载页", DialogBtnStyle.Primary, enabled = !pageLink.isNullOrBlank()) {
+                        job?.cancel()
+                        onDismiss()
+                        openPage()
+                    },
+                    DialogAction("关闭", DialogBtnStyle.Secondary, onClick = onDismiss)
+                )
+            } else {
+                listOf(
+                    DialogAction("重试", DialogBtnStyle.Primary) { startDownload() },
+                    DialogAction("稍后", DialogBtnStyle.Secondary, onClick = onDismiss)
+                )
+            }
+        }
+        else -> listOf(DialogAction("关闭", DialogBtnStyle.Secondary, onClick = onDismiss))
+    }
+
+    AppDialog(
         onDismissRequest = {
-            if (phase is UpdatePhase.Downloading) return@AlertDialog
+            if (phase is UpdatePhase.Downloading) return@AppDialog
             job?.cancel()
             onDismiss()
         },
-        title = {
-            Text(
-                when {
-                    hasNew -> "发现新版本 v${result.version.orEmpty()}"
-                    result.ok -> "已是最新版本"
-                    else -> "检查更新失败"
-                }
-            )
-        },
-        text = {
-            Column {
-                when {
-                    !result.ok -> Text(
-                        text = result.message ?: "检查更新失败，请稍后再试",
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp
-                    )
-                    !hasNew -> Text(
-                        text = "当前版本 v${AppSettings.appVersion} 已经是最新的了。",
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp
-                    )
-                    else -> {
-                        val notes = result.notes?.take(2000)?.takeIf { it.isNotBlank() }
-                        if (notes != null) {
+        title = dialogTitle,
+        dismissOnClickOutside = phase !is UpdatePhase.Downloading,
+        actions = dialogActions
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            when {
+                !result.ok -> Text(
+                    text = result.message ?: "检查更新失败，请稍后再试",
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                !hasNew -> Text(
+                    text = "当前版本 v${AppSettings.appVersion} 已经是最新的了。",
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                else -> {
+                    val notes = result.notes?.take(2000)?.takeIf { it.isNotBlank() }
+                    if (notes != null) {
+                        Text(
+                            text = notes,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    when (val p = phase) {
+                        is UpdatePhase.Info -> {
                             Text(
-                                text = notes,
-                                fontSize = 13.5.sp,
-                                lineHeight = 20.sp,
-                                modifier = Modifier
-                                    .heightIn(max = 220.dp)
-                                    .verticalScroll(rememberScrollState())
+                                text = buildString {
+                                    append("当前版本 v${AppSettings.appVersion}")
+                                    result.size?.let { append("，安装包 ${formatUpdateSize(it)}") }
+                                    append("。点击「更新」会在应用内下载并覆盖安装，登录和设置不会丢失。")
+                                },
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(10.dp))
                         }
-                        when (val p = phase) {
-                            is UpdatePhase.Info -> {
-                                Text(
-                                    text = buildString {
-                                        append("当前版本 v${AppSettings.appVersion}")
-                                        result.size?.let { append("，安装包 ${formatUpdateSize(it)}") }
-                                        append("。点「立即更新」会在应用内下载并打开系统安装界面，覆盖安装即可，登录和设置不会丢。")
-                                    },
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        is UpdatePhase.Downloading -> {
+                            val progress = p.progress
+                            if (progress != null) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
-                            is UpdatePhase.Downloading -> {
-                                val progress = p.progress
-                                if (progress != null) {
-                                    LinearProgressIndicator(
-                                        progress = { progress },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = when {
+                                    progress == null -> "正在连接下载服务器…"
+                                    result.size != null -> {
+                                        val done = (result.size * progress).toLong()
+                                        val pct = (progress * 100).toInt().coerceIn(0, 100)
+                                        "正在下载 $pct%（${formatUpdateSize(done)} / ${formatUpdateSize(result.size)}）"
+                                    }
+                                    else -> "正在下载 ${(progress * 100).toInt().coerceIn(0, 100)}%"
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is UpdatePhase.Ready -> {
+                            val allowed = canInstallUnknownApps(context)
+                            Text(
+                                text = if (allowed) {
+                                    "安装包已下载完成，点「安装」打开系统安装界面。"
                                 } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = when {
-                                        progress == null -> "正在连接下载服务器…"
-                                        result.size != null -> {
-                                            val done = (result.size * progress).toLong()
-                                            val pct = (progress * 100).toInt().coerceIn(0, 100)
-                                            "正在下载 $pct%（${formatUpdateSize(done)} / ${formatUpdateSize(result.size)}）"
-                                        }
-                                        else -> "正在下载 ${(progress * 100).toInt().coerceIn(0, 100)}%"
-                                    },
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            is UpdatePhase.Ready -> {
-                                val allowed = canInstallUnknownApps(context)
-                                Text(
-                                    text = if (allowed) {
-                                        "安装包已下载完成，点「安装」打开系统安装界面。如果没弹出，可以再点一次。"
-                                    } else {
-                                        "安装包已下载完成。系统还需要允许「MineBBS 社区」安装应用，点「去允许安装」打开开关，允许后回到这里会自动弹出安装界面。"
-                                    },
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            is UpdatePhase.Failed -> {
-                                Text(
-                                    text = p.message,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            when {
-                !result.ok -> TextButton(onClick = onDismiss) { Text("知道了") }
-                !hasNew -> TextButton(onClick = onDismiss) { Text("知道了") }
-                phase is UpdatePhase.Info -> TextButton(onClick = { startDownload() }) {
-                    Text("立即更新", fontWeight = FontWeight.Medium)
-                }
-                phase is UpdatePhase.Downloading -> TextButton(onClick = {
-                    job?.cancel()
-                    job = null
-                    phase = UpdatePhase.Info
-                }) { Text("取消下载") }
-                phase is UpdatePhase.Ready -> TextButton(onClick = {
-                    val ready = phase as UpdatePhase.Ready
-                    if (canInstallUnknownApps(context)) {
-                        waitingPermission = false
-                        if (!launchInstaller(context, ready.file)) {
-                            phase = UpdatePhase.Failed(
-                                "安装包已下载，但没能打开系统安装器。可以到下载页手动下载安装。",
-                                fileReady = true
+                                    "安装包已下载完成。请允许「MineBBS 社区」安装应用，返回后会自动弹出安装界面。"
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    } else {
-                        waitingPermission = true
-                        openUnknownSourcesSettings(context)
-                    }
-                }) {
-                    Text(if (canInstallUnknownApps(context)) "安装" else "去允许安装", fontWeight = FontWeight.Medium)
-                }
-                phase is UpdatePhase.Failed -> {
-                    val failed = phase as UpdatePhase.Failed
-                    if (failed.fileReady) {
-                        TextButton(
-                            onClick = {
-                                job?.cancel()
-                                onDismiss()
-                                openPage()
-                            },
-                            enabled = !pageLink.isNullOrBlank()
-                        ) { Text("打开下载页") }
-                    } else {
-                        TextButton(onClick = { startDownload() }) { Text("重试") }
+                        is UpdatePhase.Failed -> {
+                            Text(
+                                text = p.message,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
-                else -> TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        },
-        dismissButton = {
-            when {
-                !result.ok || !hasNew -> {}
-                phase is UpdatePhase.Info -> Row {
-                    if (!pageLink.isNullOrBlank()) {
-                        TextButton(onClick = {
-                            onDismiss()
-                            openPage()
-                        }) { Text("下载页") }
-                    }
-                    TextButton(onClick = onDismiss) { Text("稍后") }
-                }
-                phase is UpdatePhase.Downloading -> {}
-                phase is UpdatePhase.Ready -> TextButton(onClick = {
-                    job?.cancel()
-                    onDismiss()
-                }) { Text("稍后") }
-                phase is UpdatePhase.Failed -> {
-                    val failed = phase as UpdatePhase.Failed
-                    if (failed.fileReady) {
-                        TextButton(onClick = onDismiss) { Text("关闭") }
-                    } else {
-                        TextButton(onClick = onDismiss) { Text("稍后") }
-                    }
-                }
-                else -> {}
             }
         }
-    )
+    }
 }
 
 private fun canInstallUnknownApps(context: Context): Boolean =
