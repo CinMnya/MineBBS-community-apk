@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import net.cinmnya.minebbs.data.AuthGate
@@ -41,6 +42,7 @@ import net.cinmnya.minebbs.data.MineBbs
 fun ChallengeScreen(onPassed: () -> Unit) {
     var passed by remember { mutableStateOf(false) }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    val webBg = MaterialTheme.colorScheme.background.toArgb()
     DisposableEffect(Unit) {
         onDispose { handler.removeCallbacksAndMessages(null) }
     }
@@ -78,6 +80,7 @@ fun ChallengeScreen(onPassed: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setBackgroundColor(webBg)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.userAgentString = MineBbs.userAgent
@@ -127,6 +130,7 @@ fun WebScreen(
     var progress by remember { mutableIntStateOf(0) }
     var loginHandled by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val webBg = MaterialTheme.colorScheme.background.toArgb()
 
     Column(
         Modifier
@@ -162,6 +166,7 @@ fun WebScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setBackgroundColor(webBg)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.userAgentString = MineBbs.userAgent

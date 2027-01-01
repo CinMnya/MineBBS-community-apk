@@ -17,8 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,52 +65,55 @@ fun SettingsScreen(onBack: () -> Unit) {
                 .padding(bottom = 24.dp)
         ) {
             SectionLabel("外观")
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEachIndexed { index, (mode, label) ->
-                        if (index > 0) RowDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { AppSettings.changeThemeMode(mode) }
-                                .padding(horizontal = 10.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = AppSettings.themeMode == mode,
-                                onClick = { AppSettings.changeThemeMode(mode) }
-                            )
-                            Text(
-                                text = label,
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+            CardGroup {
+                listOf(0 to "跟随系统", 1 to "浅色", 2 to "深色").forEachIndexed { index, (mode, label) ->
+                    if (index > 0) RowDivider(horizontalPadding = 16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { AppSettings.changeThemeMode(mode) }
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = AppSettings.themeMode == mode,
+                            onClick = { AppSettings.changeThemeMode(mode) }
+                        )
+                        Text(
+                            text = label,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
 
             SectionLabel("浏览与发帖")
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    SwitchRow(
-                        title = "发帖、回复默认使用 Markdown",
-                        subtitle = "开启后进入编辑页自动套用 [MD] 标签，关闭后可在编辑页手动打开",
-                        checked = AppSettings.markdownDefault,
-                        onChange = { AppSettings.changeMarkdownDefault(it) }
-                    )
-                    RowDivider()
-                    SwitchRow(
-                        title = "仅在 Wi-Fi 下加载图片",
-                        subtitle = "使用移动网络时图片显示为占位块，省流量；Wi-Fi 下不受影响",
-                        checked = AppSettings.wifiOnlyImages,
-                        onChange = { AppSettings.changeWifiOnlyImages(it) }
-                    )
-                }
+            CardGroup {
+                SwitchRow(
+                    title = "发帖、回复默认使用 Markdown",
+                    subtitle = "开启后进入编辑页自动套用 [MD] 标签，关闭后可在编辑页手动打开",
+                    checked = AppSettings.markdownDefault,
+                    onChange = { AppSettings.changeMarkdownDefault(it) }
+                )
+                RowDivider(horizontalPadding = 16.dp)
+                SwitchRow(
+                    title = "仅在 Wi-Fi 下加载图片",
+                    subtitle = "使用移动网络时图片显示为占位块，省流量；Wi-Fi 下不受影响",
+                    checked = AppSettings.wifiOnlyImages,
+                    onChange = { AppSettings.changeWifiOnlyImages(it) }
+                )
+                RowDivider(horizontalPadding = 16.dp)
+                SwitchRow(
+                    title = "预测性返回手势",
+                    subtitle = "侧滑返回时实时预览上一页面并平滑过渡，关闭后直接返回",
+                    checked = AppSettings.predictiveBack,
+                    onChange = { AppSettings.changePredictiveBack(it) }
+                )
             }
 
             SectionLabel("存储")
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            CardGroup {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -163,7 +164,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                         Text(
                             text = "清除",
                             fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.secondary
                         )
                     }
                 }
@@ -212,10 +214,9 @@ private fun SwitchRow(
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
-        Switch(
+        AppSwitch(
             checked = checked,
-            onCheckedChange = onChange,
-            modifier = Modifier.scale(0.82f)
+            onCheckedChange = onChange
         )
     }
 }

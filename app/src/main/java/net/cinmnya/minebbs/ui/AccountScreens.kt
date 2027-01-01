@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,17 +25,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,18 +67,27 @@ private data class MessageRow(
 )
 
 @Composable
-fun MessagesTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit) {
+fun MessagesTabScreen(
+    onOpenUrl: (String) -> Unit,
+    onLogin: () -> Unit,
+    reselectTick: Int = 0
+) {
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
     var segment by remember { mutableIntStateOf(0) }
-    var reload by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(reselectTick) {
+        if (reselectTick > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
 
     Column(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        TopBar(title = "消息", actions = { if (loggedIn) RefreshAction { reload++ } })
+        TopBar(title = "消息")
         if (!loggedIn) {
             LoginRequired(
                 title = "登录后查看消息",
@@ -89,59 +96,100 @@ fun MessagesTabScreen(onOpenUrl: (String) -> Unit, onLogin: () -> Unit) {
                 onAction = onLogin
             )
         } else {
-            TabRow(
-                selectedTabIndex = segment,
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                Tab(selected = segment == 0, onClick = { segment = 0 }, text = { Text("通知") })
-                Tab(selected = segment == 1, onClick = { segment = 1 }, text = { Text("私信") })
-            }
-            val (state, _) = rememberLoad(segment, reload, gate) {
-                if (segment == 0) {
-                    DataRepo.alerts().map { a ->
-                        MessageRow(
-                            key = a.id.ifBlank { a.url + "|" + a.title },
-                            title = a.title,
-                            url = a.url,
-                            sub = listOfNotNull(a.who, a.snippet).joinToString(" · ").takeIf { it.isNotEmpty() },
-                            date = a.date,
-                            unread = a.unread,
-                            avatar = a.avatar
-                        )
-                    }
-                } else {
-                    DataRepo.conversations().map { c ->
-                        MessageRow(
-                            key = c.id.ifBlank { c.url + "|" + c.title },
-                            title = c.title,
-                            url = c.url,
-                            sub = listOfNotNull(
-                                c.participants,
-                                c.replies?.let { "$it 条回复" }
-                            ).joinToString(" · ").takeIf { it.isNotEmpty() },
-                            date = c.date,
-                            unread = c.unread,
-                            avatar = c.avatar
-                        )
-                    }
+            SegmentedTabs(
+                tabs = listOf("通知", "私信"),
+                selectedIndex = segment,
+                onSelect = { segment = it }
+            )
+            val alertsInitial = remember(gate) {
+                DataRepo.cachedAlerts()?.map { a ->
+                    MessageRow(
+                        key = a.id.ifBlank { a.url + "|" + a.title },
+                        title = a.title,
+                        url = a.url,
+                        sub = listOfNotNull(a.who, a.snippet).joinToString(" · ").takeIf { it.isNotEmpty() },
+                        date = a.date,
+                        unread = a.unread,
+                        avatar = a.avatar
+                    )
                 }
             }
-            StateHost(state, onRetry = { reload++ }) { list ->
-                if (list.isEmpty()) {
-                    val webUrl = if (segment == 0) "${MineBbs.BASE}/account/alerts" else "${MineBbs.BASE}/direct-messages/"
-                    EmptyHint(
-                        text = "暂时没有内容，或页面结构有变化。",
-                        action = if (segment == 0) "在应用内打开通知页" else "在应用内打开消息中心",
-                        onAction = { onOpenUrl(webUrl) }
+            val convInitial = remember(gate) {
+                DataRepo.cachedConversations()?.map { c ->
+                    MessageRow(
+                        key = c.id.ifBlank { c.url + "|" + c.title },
+                        title = c.title,
+                        url = c.url,
+                        sub = listOfNotNull(
+                            c.participants,
+                            c.replies?.let { "$it 条回复" }
+                        ).joinToString(" · ").takeIf { it.isNotEmpty() },
+                        date = c.date,
+                        unread = c.unread,
+                        avatar = c.avatar
                     )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 16.dp)
-                    ) {
-                        itemsIndexed(list, key = { index, row -> row.key + "#" + index }) { _, row ->
-                            MessageRowView(row) { onOpenUrl(row.url) }
-                            RowDivider()
+                }
+            }
+            val alertsLoad = rememberRefreshableLoad("alerts", gate, initial = alertsInitial) {
+                DataRepo.alerts().map { a ->
+                    MessageRow(
+                        key = a.id.ifBlank { a.url + "|" + a.title },
+                        title = a.title,
+                        url = a.url,
+                        sub = listOfNotNull(a.who, a.snippet).joinToString(" · ").takeIf { it.isNotEmpty() },
+                        date = a.date,
+                        unread = a.unread,
+                        avatar = a.avatar
+                    )
+                }
+            }
+            val convLoad = rememberRefreshableLoad("conversations", gate, initial = convInitial) {
+                DataRepo.conversations().map { c ->
+                    MessageRow(
+                        key = c.id.ifBlank { c.url + "|" + c.title },
+                        title = c.title,
+                        url = c.url,
+                        sub = listOfNotNull(
+                            c.participants,
+                            c.replies?.let { "$it 条回复" }
+                        ).joinToString(" · ").takeIf { it.isNotEmpty() },
+                        date = c.date,
+                        unread = c.unread,
+                        avatar = c.avatar
+                    )
+                }
+            }
+            val activeLoad = if (segment == 0) alertsLoad else convLoad
+            StateHost(
+                state = activeLoad.state,
+                onRetry = { activeLoad.refresh() },
+                loadingContent = { ListCardSkeleton(6) }
+            ) { list ->
+                AppPullToRefreshBox(
+                    isRefreshing = activeLoad.isRefreshing,
+                    onRefresh = { activeLoad.refresh() },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (list.isEmpty()) {
+                        val webUrl = if (segment == 0) "${MineBbs.BASE}/account/alerts" else "${MineBbs.BASE}/direct-messages/"
+                        EmptyStateView(
+                            title = if (segment == 0) "暂无通知" else "暂无私信",
+                            subtitle = if (segment == 0) "有新的回复、点赞或系统提醒时会显示在这里" else "还没有收到私信对话",
+                            actionText = "刷新",
+                            onAction = { activeLoad.refresh() },
+                            secondaryActionText = "网页查看",
+                            onSecondaryAction = { onOpenUrl(webUrl) }
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp)
+                        ) {
+                            itemsIndexed(list, key = { index, row -> row.key + "#" + index }) { _, row ->
+                                MessageRowView(row) { onOpenUrl(row.url) }
+                                RowDivider(horizontalPadding = 14.dp)
+                            }
                         }
                     }
                 }
@@ -155,12 +203,13 @@ private fun MessageRowView(row: MessageRow, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top
     ) {
-        if (!row.avatar.isNullOrBlank()) {
-            Box {
+        Box {
+            if (!row.avatar.isNullOrBlank()) {
                 AsyncImage(
                     model = row.avatar,
                     contentDescription = null,
@@ -170,27 +219,34 @@ private fun MessageRowView(row: MessageRow, onClick: () -> Unit) {
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
-                if (row.unread) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .size(9.dp)
-                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-        } else {
-            Box(
-                Modifier
-                    .padding(top = 8.dp)
-                    .size(7.dp)
-                    .background(
-                        if (row.unread) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        CircleShape
-                    )
-            )
+            if (row.unread) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error)
+                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                )
+            }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = row.title,
@@ -209,7 +265,7 @@ private fun MessageRowView(row: MessageRow, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp)
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }
@@ -228,55 +284,28 @@ fun MeTabScreen(
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
     val savedCount = remember(gate) { AccountStore.list().size }
-    var reload by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
     var loggingOut by remember { mutableStateOf(false) }
 
     if (confirmLogout) {
-        AlertDialog(
+        AppConfirmDialog(
             onDismissRequest = { if (!loggingOut) confirmLogout = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    "退出登录",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            },
-            text = {
-                Text(
-                    "退出后需要重新登录才能发帖、查看消息，本机保存的这个账号也会一并移除。确定退出吗？",
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = !loggingOut,
-                    shape = RoundedCornerShape(50),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
-                    ),
-                    onClick = {
-                        loggingOut = true
-                        scope.launch {
-                            val cur = AccountStore.currentId()
-                            DataRepo.logout()
-                            cur?.let { AccountStore.remove(it) }
-                            loggingOut = false
-                            confirmLogout = false
-                            onLoggedOut()
-                        }
-                    }
-                ) { Text(if (loggingOut) "正在退出…" else "退出") }
-            },
-            dismissButton = {
-                TextButton(enabled = !loggingOut, onClick = { confirmLogout = false }) {
-                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            title = "退出登录",
+            message = "退出后需要重新登录才能发帖、查看消息，本机保存的这个账号也会一并移除。",
+            confirmText = if (loggingOut) "退出中…" else "退出登录",
+            cancelText = "取消",
+            destructive = true,
+            busy = loggingOut,
+            onConfirm = {
+                loggingOut = true
+                scope.launch {
+                    val cur = AccountStore.currentId()
+                    DataRepo.logout()
+                    cur?.let { AccountStore.remove(it) }
+                    loggingOut = false
+                    confirmLogout = false
+                    onLoggedOut()
                 }
             }
         )
@@ -288,7 +317,6 @@ fun MeTabScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         TopBar(title = "我的", actions = {
-            if (loggedIn) RefreshAction { reload++ }
             IconButton(onClick = onSettings) {
                 Icon(Icons.Filled.Settings, contentDescription = "设置")
             }
@@ -311,8 +339,10 @@ fun MeTabScreen(
                 }
             )
         } else {
-            val (state, _) = rememberLoad("account", reload, gate) { DataRepo.account() }
-            when (val s = state) {
+            val accountLoad = rememberRefreshableLoad("account", gate, initial = DataRepo.cachedAccount()) {
+                DataRepo.account(force = true)
+            }
+            when (val s = accountLoad.state) {
                 is LoadState.Error -> {
                     if (s.needLogin) {
                         LoginRequired(
@@ -322,148 +352,144 @@ fun MeTabScreen(
                             onAction = onLogin
                         )
                     } else {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = s.message,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.5.sp
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                TextButton(onClick = { reload++ }) { Text("重试") }
-                            }
-                        }
+                        EmptyStateView(
+                            title = "加载失败",
+                            subtitle = s.message,
+                            actionText = "重试",
+                            onAction = { accountLoad.refresh() },
+                            isError = true
+                        )
                     }
                 }
                 is LoadState.Ok -> {
                     val info = s.value
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    AppPullToRefreshBox(
+                        isRefreshing = accountLoad.isRefreshing,
+                        onRefresh = { accountLoad.refresh() },
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        val heroShape = RoundedCornerShape(16.dp)
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(heroShape)
-                                .background(MaterialTheme.colorScheme.surface, heroShape)
-                                .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, heroShape)
-                                .clickable(enabled = !info.profileUrl.isNullOrBlank()) {
-                                    info.profileUrl?.let(onOpenUrl)
-                                }
-                                .padding(horizontal = 18.dp, vertical = 20.dp)
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val avatar = info.avatar
-                                if (!avatar.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = avatar,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(66.dp)
-                                            .clip(CircleShape)
-                                            .border(2.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(66.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Person,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary
-                                        )
+                            val heroShape = RoundedCornerShape(16.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(heroShape)
+                                    .background(MaterialTheme.colorScheme.surface, heroShape)
+                                    .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant, heroShape)
+                                    .clickable(enabled = !info.profileUrl.isNullOrBlank()) {
+                                        info.profileUrl?.let(onOpenUrl)
                                     }
-                                }
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = info.username?.takeIf { it.isNotBlank() } ?: "MineBBS 用户",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    .padding(horizontal = 18.dp, vertical = 20.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val avatar = info.avatar
+                                    if (!avatar.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = avatar,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(66.dp)
+                                                .clip(CircleShape)
+                                                .border(2.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                         )
-                                        if (info.isModerator) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = "版主",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(MaterialTheme.colorScheme.secondaryContainer)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(66.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Person,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(32.dp)
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "个人主页与发帖记录 ›",
-                                        fontSize = 12.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = info.username?.takeIf { it.isNotBlank() } ?: "MineBBS 用户",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Black,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (info.isModerator) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = "版主",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "个人主页与发帖记录 ›",
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        if (info.isModerator) {
+                            if (info.isModerator) {
+                                EntryGroupCard {
+                                    EntryRow(
+                                        title = "版主面板",
+                                        subtitle = "仪表盘、用户数据与版主日志"
+                                    ) {
+                                        onOpenUrl(info.moderatorPanelUrl ?: "${MineBbs.BASE}/moderatorpanel/")
+                                    }
+                                    RowDivider(horizontalPadding = 16.dp)
+                                    val queueSub = if (info.approvalQueueCount > 0) {
+                                        "当前有 ${info.approvalQueueCount} 项待审批"
+                                    } else {
+                                        "审核待批准的主题、回复与资源"
+                                    }
+                                    EntryRow(
+                                        title = if (info.approvalQueueCount > 0) "审批队列（${info.approvalQueueCount}）" else "审批队列",
+                                        subtitle = queueSub
+                                    ) {
+                                        onOpenUrl(info.approvalQueueUrl ?: "${MineBbs.BASE}/approval-queue/")
+                                    }
+                                }
+                            }
+
                             EntryGroupCard {
-                                EntryRow(
-                                    title = "版主面板",
-                                    subtitle = "仪表盘、用户数据与版主日志"
-                                ) {
-                                    onOpenUrl(info.moderatorPanelUrl ?: "${MineBbs.BASE}/moderatorpanel/")
-                                }
+                                EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
                                 RowDivider(horizontalPadding = 16.dp)
-                                val queueSub = if (info.approvalQueueCount > 0) {
-                                    "当前有 ${info.approvalQueueCount} 项待审批"
-                                } else {
-                                    "审核待批准的主题、回复与资源"
-                                }
-                                EntryRow(
-                                    title = if (info.approvalQueueCount > 0) "审批队列（${info.approvalQueueCount}）" else "审批队列",
-                                    subtitle = queueSub
-                                ) {
-                                    onOpenUrl(info.approvalQueueUrl ?: "${MineBbs.BASE}/approval-queue/")
-                                }
+                                EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
                             }
-                        }
 
-                        EntryGroupCard {
-                            EntryRow("账户设置", "头像、邮箱、生日与个人资料") { onOpenUrl("${MineBbs.BASE}/account/account-details") }
-                            RowDivider(horizontalPadding = 16.dp)
-                            EntryRow("切换账号", "添加或切换本机保存的 MineBBS 账号") { onAccounts() }
+                            EntryGroupCard {
+                                EntryRow("关于", "版本、检查更新、致谢与开源信息") { onAbout() }
+                                RowDivider(horizontalPadding = 16.dp)
+                                EntryRow("退出登录", isDanger = true) { confirmLogout = true }
+                            }
+                            Spacer(Modifier.height(12.dp))
                         }
-
-                        EntryGroupCard {
-                            EntryRow("关于", "版本、检查更新、致谢与开源信息") { onAbout() }
-                            RowDivider(horizontalPadding = 16.dp)
-                            EntryRow("退出登录", isDanger = true) { confirmLogout = true }
-                        }
-                        Spacer(Modifier.height(12.dp))
                     }
                 }
-                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                else -> MeProfileSkeleton()
             }
         }
     }

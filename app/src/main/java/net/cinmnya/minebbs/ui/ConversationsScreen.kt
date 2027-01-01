@@ -208,9 +208,7 @@ fun ConversationScreen(
             }
         )
         when {
-            loading && d == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            loading && d == null -> ArticleDetailSkeleton()
             d == null -> ConversationError(
                 message = loadError ?: "私信加载失败",
                 needLogin = needLogin,

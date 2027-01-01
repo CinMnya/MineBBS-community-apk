@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,11 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -77,19 +77,30 @@ fun HomeScreen(
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit = {},
     onCompose: (String, String) -> Unit = { _, _ -> },
-    onOpenMe: () -> Unit = {}
+    onOpenMe: () -> Unit = {},
+    reselectTick: Int = 0
 ) {
-    var refreshToken by remember { mutableIntStateOf(0) }
     var signing by remember { mutableStateOf(false) }
     var signError by remember { mutableStateOf<String?>(null) }
     var showPicker by remember { mutableStateOf(false) }
-    val (state, _) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
+    val load = rememberRefreshableLoad(initial = DataRepo.cachedHome()) {
+        DataRepo.home(force = true)
+    }
+    val state = load.state
+    val listState = rememberLazyListState()
+    LaunchedEffect(reselectTick) {
+        if (reselectTick > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val gate = AuthGate.finished.value
     val loggedIn = remember(gate) { MineBbs.isLoggedIn() }
     val cachedAvatar = remember(gate) { if (loggedIn) DataRepo.cachedAccount()?.avatar else null }
-    val accountState = if (loggedIn) rememberLoad("home-avatar", gate) { DataRepo.account() }.first else null
+    val accountState = if (loggedIn) {
+        rememberLoad("home-avatar", gate, initial = DataRepo.cachedAccount()) { DataRepo.account(force = true) }.first
+    } else null
     val avatarUrl = (accountState as? LoadState.Ok)?.value?.avatar ?: cachedAvatar
     val homeData = (state as? LoadState.Ok)?.value
 
@@ -107,7 +118,7 @@ fun HomeScreen(
                 val r = DataRepo.sign(form)
                 if (r.ok) {
                     Toast.makeText(context, r.message ?: "签到成功", Toast.LENGTH_SHORT).show()
-                    refreshToken++
+                    load.refresh()
                 } else {
                     signError = r.message ?: "签到失败"
                 }
@@ -208,17 +219,28 @@ fun HomeScreen(
             }
         }
         RowDivider()
-        StateHost(state, onRetry = { refreshToken++ }) { data ->
-            HomeList(
-                data = data,
-                onOpenUrl = onOpenUrl,
-                loggedIn = loggedIn,
-                signing = signing,
-                signError = signError,
-                onSign = { doSign(it) },
-                onLogin = onLogin,
-                onRetrySign = { refreshToken++ }
-            )
+        StateHost(
+            state = state,
+            onRetry = { load.refresh() },
+            loadingContent = { HomeSkeleton() }
+        ) { data ->
+            AppPullToRefreshBox(
+                isRefreshing = load.isRefreshing,
+                onRefresh = { load.refresh() },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                HomeList(
+                    data = data,
+                    listState = listState,
+                    onOpenUrl = onOpenUrl,
+                    loggedIn = loggedIn,
+                    signing = signing,
+                    signError = signError,
+                    onSign = { doSign(it) },
+                    onLogin = onLogin,
+                    onRetrySign = { load.refresh() }
+                )
+            }
         }
     }
 
@@ -226,62 +248,59 @@ fun HomeScreen(
         val nodes = homeData.categories.flatMap { c ->
             c.nodes.filter { !it.isCategory && it.url.contains("/forums/") }.map { c.title to it }
         }.distinctBy { it.second.url }
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showPicker = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    "选择版块发帖",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            },
-            text = {
-                LazyColumn(Modifier.heightIn(max = 440.dp)) {
-                    var lastCat: String? = null
-                    nodes.forEach { (cat, node) ->
-                        if (cat != lastCat) {
-                            lastCat = cat
-                            item(key = "h-$cat") {
-                                Text(
-                                    text = cat,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
-                                )
-                            }
+            title = "选择版块发帖",
+            actions = listOf(
+                DialogAction("取消", DialogBtnStyle.Secondary) { showPicker = false }
+            )
+        ) {
+            LazyColumn(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+            ) {
+                var lastCat: String? = null
+                nodes.forEach { (cat, node) ->
+                    if (cat != lastCat) {
+                        lastCat = cat
+                        item(key = "h-$cat") {
+                            Text(
+                                text = cat,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
                         }
-                        item(key = "n-${node.url}") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        showPicker = false
-                                        onCompose(node.url, node.title)
-                                    }
-                                    .padding(vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                NodeIcon(node.title, 30)
-                                Spacer(Modifier.width(10.dp))
-                                Text(node.title, fontSize = 14.sp)
-                            }
+                    }
+                    item(key = "n-${node.url}") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    showPicker = false
+                                    onCompose(node.url, node.title)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            NodeIcon(node.title, 30)
+                            Spacer(Modifier.width(10.dp))
+                            Text(node.title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPicker = false }) { Text("取消") }
             }
-        )
+        }
     }
 }
 
 @Composable
 private fun HomeList(
     data: HomeData,
+    listState: LazyListState,
     onOpenUrl: (String) -> Unit,
     loggedIn: Boolean,
     signing: Boolean,
@@ -291,6 +310,7 @@ private fun HomeList(
     onRetrySign: () -> Unit
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
@@ -525,22 +545,43 @@ private fun HomeCarousel(items: List<CarouselItem>, applyUrl: String?, onOpenUrl
 }
 
 @Composable
-fun ForumTabScreen(onOpenUrl: (String) -> Unit) {
-    var refreshToken by remember { mutableIntStateOf(0) }
-    val (state, _) = rememberLoad(refreshToken) { DataRepo.home(force = refreshToken > 0) }
+fun ForumTabScreen(
+    onOpenUrl: (String) -> Unit,
+    reselectTick: Int = 0
+) {
+    val load = rememberRefreshableLoad(initial = DataRepo.cachedHome()) {
+        DataRepo.home(force = true)
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(reselectTick) {
+        if (reselectTick > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        TopBar(title = "论坛", actions = { RefreshAction { refreshToken++ } })
-        StateHost(state, onRetry = { refreshToken++ }) { data ->
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp)
+        TopBar(title = "论坛")
+        StateHost(
+            state = load.state,
+            onRetry = { load.refresh() },
+            loadingContent = { ListCardSkeleton(5) }
+        ) { data ->
+            AppPullToRefreshBox(
+                isRefreshing = load.isRefreshing,
+                onRefresh = { load.refresh() },
+                modifier = Modifier.fillMaxSize()
             ) {
-                data.categories.forEach { cat ->
-                    item(key = cat.id) { CategoryCard(cat, onOpenUrl) }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    data.categories.forEach { cat ->
+                        item(key = cat.id) { CategoryCard(cat, onOpenUrl) }
+                    }
                 }
             }
         }
@@ -588,6 +629,7 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
     Column(
         modifier = Modifier
             .width(264.dp)
+            .height(128.dp)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface, shape)
             .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape)
@@ -629,6 +671,7 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
+        Spacer(Modifier.weight(1f))
         val meta = listOfNotNull(
             item.author,
             item.date,
@@ -641,8 +684,7 @@ private fun FeaturedCard(item: FeaturedItem, onOpenUrl: (String) -> Unit) {
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp)
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

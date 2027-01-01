@@ -85,7 +85,11 @@ fun LoginScreen(
             .navigationBarsPadding()
     ) {
         TopBar(title = "登录 MineBBS", onBack = onBack)
-        StateHost(state, onRetry = { refreshToken++ }) { form ->
+        StateHost(
+            state = state,
+            onRetry = { refreshToken++ },
+            loadingContent = { FormSkeleton() }
+        ) { form ->
             val pendingTwoStep = twoStep
             if (pendingTwoStep != null) {
                 TwoStepPanel(

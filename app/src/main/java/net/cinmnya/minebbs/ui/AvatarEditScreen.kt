@@ -108,49 +108,38 @@ fun AvatarEditScreen(
 
     if (confirmDelete) {
         val token = (state as? LoadState.Ok)?.value?.token.orEmpty()
-        AlertDialog(
+        AppConfirmDialog(
             onDismissRequest = { if (!busy) confirmDelete = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("删除头像", fontWeight = FontWeight.Bold) },
-            text = { Text("确定要删除当前的自定义头像吗？", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-            confirmButton = {
-                Button(
-                    enabled = !busy,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
-                    ),
-                    onClick = {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            try {
-                                val r = DataRepo.deleteAvatar(token)
-                                confirmDelete = false
-                                if (r.ok) {
-                                    DataRepo.clear()
-                                    AuthGate.finished.value += 1
-                                    onDone()
-                                } else {
-                                    error = r.message ?: "删除失败"
-                                }
-                            } catch (e: ChallengeRequired) {
-                                confirmDelete = false
-                                AuthGate.open(e.url)
-                            } catch (e: Exception) {
-                                confirmDelete = false
-                                error = e.message?.takeIf { it.isNotBlank() } ?: "删除失败"
-                            } finally {
-                                busy = false
-                            }
+            title = "删除头像",
+            message = "确定要删除当前的自定义头像吗？",
+            confirmText = if (busy) "删除中…" else "删除",
+            cancelText = "取消",
+            destructive = true,
+            busy = busy,
+            onConfirm = {
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        val r = DataRepo.deleteAvatar(token)
+                        confirmDelete = false
+                        if (r.ok) {
+                            DataRepo.clear()
+                            AuthGate.finished.value += 1
+                            onDone()
+                        } else {
+                            error = r.message ?: "删除失败"
                         }
+                    } catch (e: ChallengeRequired) {
+                        confirmDelete = false
+                        AuthGate.open(e.url)
+                    } catch (e: Exception) {
+                        confirmDelete = false
+                        error = e.message?.takeIf { it.isNotBlank() } ?: "删除失败"
+                    } finally {
+                        busy = false
                     }
-                ) { Text(if (busy) "删除中…" else "删除") }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { confirmDelete = false }) { Text("取消") }
+                }
             }
         )
     }
@@ -166,7 +155,11 @@ fun AvatarEditScreen(
             onBack = onBack,
             actions = { OpenWebAction(onClick = onOpenWeb) }
         )
-        StateHost(state, onRetry = { refreshToken++ }) { info ->
+        StateHost(
+            state = state,
+            onRetry = { refreshToken++ },
+            loadingContent = { FormSkeleton() }
+        ) { info ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()

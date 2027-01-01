@@ -16,7 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -69,10 +68,9 @@ fun MarkdownSwitch(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(
+        AppSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.scale(0.82f)
+            onCheckedChange = onCheckedChange
         )
     }
 }

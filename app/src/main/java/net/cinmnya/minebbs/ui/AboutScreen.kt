@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -108,7 +108,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
 
             AboutLabel("更新")
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            CardGroup {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -144,38 +144,35 @@ fun AboutScreen(onBack: () -> Unit) {
                         Text(
                             text = "检查",
                             fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.secondary
                         )
                     }
                 }
             }
 
             AboutLabel("开源")
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    AboutLinkRow(
-                        title = "开源仓库",
-                        subtitle = "github.com/CinMnya/MineBBS-community-apk"
-                    ) { openExternal(REPO_URL) }
-                    RowDivider()
-                    AboutInfoRow(title = "开源协议", subtitle = "MIT License")
-                }
+            CardGroup {
+                AboutLinkRow(
+                    title = "开源仓库",
+                    subtitle = "github.com/CinMnya/MineBBS-community-apk"
+                ) { openExternal(REPO_URL) }
+                RowDivider(horizontalPadding = 16.dp)
+                AboutInfoRow(title = "开源协议", subtitle = "MIT License")
             }
 
             AboutLabel("致谢")
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column {
-                    AboutInfoRow(
-                        title = "Benxp",
-                        subtitle = "提交拉取请求「新增版主面板、审批队列与帖子管理功能」，提供使用反馈及建议"
-                    )
-                    RowDivider()
-                    AboutInfoRow(title = "MineBBS", subtitle = "提供相关服务")
-                }
+            CardGroup {
+                AboutInfoRow(
+                    title = "Benxp",
+                    subtitle = "提交拉取请求「新增版主面板、审批队列与帖子管理功能」，提供使用反馈及建议"
+                )
+                RowDivider(horizontalPadding = 16.dp)
+                AboutInfoRow(title = "MineBBS", subtitle = "提供相关服务")
             }
 
             AboutLabel("官方群聊")
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            CardGroup {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -201,6 +198,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             if (cm != null) {
                                 cm.setPrimaryClip(ClipData.newPlainText("MineBBS 官方群聊", GROUP_NUMBER))
                                 copied = true
+                                Toast.makeText(context, "已复制群号", Toast.LENGTH_SHORT).show()
                             } else {
                                 tip = "复制失败，请手动记下群号 $GROUP_NUMBER"
                             }
@@ -229,7 +227,7 @@ private fun AboutLabel(text: String) {
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 18.dp, top = 8.dp, bottom = 6.dp)
+        modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 6.dp)
     )
 }
 
